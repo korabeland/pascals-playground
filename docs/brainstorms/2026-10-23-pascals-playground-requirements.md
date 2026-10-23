@@ -1,0 +1,147 @@
+---
+date: 2026-10-23
+topic: pascals-playground
+---
+
+# Pascal's Playground: overnight local-model builds
+
+## Summary
+
+Pascal, Korab's Hermes agent, researches, proposes and builds increasingly ambitious projects overnight using only local models, climbing a ladder of builds that Korab approves. The first track is interactive 3D web pages. The first version runs only on Korab's Mac, covers three approved rungs, and reports each night's result in a morning report judged by a checker that is separate from Pascal.
+
+---
+
+## Problem Frame
+
+Korab runs a local-model lab on an M5 Pro with 48 GB of memory: Ollama models up to about 35 billion parameters, the Nightshift overnight scheduler, the Perian experiment monorepo, and Pascal, a Hermes agent with profiles, skills and scheduled jobs. He does not yet know how far these local models can go on open-ended, real build work, as opposed to benchmark questions.
+
+The existing build pipeline in Perian uses frontier models for review, so its results do not show what local models can do on their own. An earlier spec for a nightly public playground page (pascals-playground-publish-gate-spec.md in Google Drive) assumed unattended publishing to the website and blocked all page scripts, which an interactive 3D page cannot work without. Nothing of the playground exists yet: the site repository has no playground pages and the lab repositories have no nightly page builder (verified 2026-10-23).
+
+---
+
+## Actors
+
+- A1. Korab: sets themes and examples, approves proposed builds and new skills, reads the morning report.
+- A2. Pascal (build profile): researches, proposes builds, and makes one build attempt per night using only local models.
+- A3. Checker: judges whether a build works. Runs outside Pascal and is never the builder.
+- A4. Nightshift: schedules the overnight window in which research, building and checking run, alongside the evals night jobs.
+
+---
+
+## Key Flows
+
+- F1. Proposal and approval
+  - **Trigger:** Korab adds a theme or example, or a rung is passed and the ladder needs its next step.
+  - **Actors:** A1, A2
+  - **Steps:** Pascal researches (including what the local AI community has built on similar setups), proposes one or more builds with a stated difficulty, and lists them in the morning report. Korab approves, edits or rejects each.
+  - **Outcome:** Only approved builds join the ladder.
+  - **Covered by:** R1, R2, R3, R4
+
+- F2. Nightly build attempt
+  - **Trigger:** Nightshift opens the night window and an approved rung is waiting.
+  - **Actors:** A2, A3, A4
+  - **Steps:** Pascal takes the current rung's brief, builds from the approved shelf only, and hands in the result. The checker opens it and judges it. The result is recorded and summarised in the morning report.
+  - **Outcome:** The rung is passed, or its failure count goes up by one.
+  - **Covered by:** R6, R7, R8, R9, R10, R11, R13
+
+- F3. Failure and retry
+  - **Trigger:** The checker fails a rung.
+  - **Actors:** A2, A3, A1
+  - **Steps:** The next night retries the same rung, and Pascal is given the previous attempt's errors. After three failed attempts the climb pauses.
+  - **Outcome:** Either a later attempt passes, or Korab decides what to do with the paused rung (rewrite it, split it, or retry).
+  - **Covered by:** R11, R12
+
+---
+
+## Requirements
+
+**Ladder and research**
+- R1. Korab guides with themes and examples. Pascal turns them into proposed builds and states how each one is harder than the last rung.
+- R2. A proposed build joins the ladder only after Korab approves it. Pascal never chooses its own difficulty unapproved.
+- R3. Each rung is marked either "fresh" (built from scratch) or "build on last" (extends the last working build).
+- R4. Pascal researches potential builds itself, including what the local AI community has built on hardware like Korab's, and notes the hardware each example ran on. Research runs alongside the 3D track so that candidates for the next track are ready when the 3D climb pauses.
+- R5. The first track is interactive 3D web pages. The first version covers three approved 3D rungs.
+
+**Building**
+- R6. Only local models build, research and check. Cloud-hosted models, even ones listed in Ollama, are excluded.
+- R7. Pascal builds from a dedicated build profile that starts from Pascal's existing, unused coder profile and uses Qwen 3.6 with its coding settings.
+- R8. The build profile has a fixed skill set that Korab approves: a compact Three.js skill (MengTo's, imported after a full read), agent-browser, writing-plans, web-research, grounded-citations, last30days, creative-ideation, and a new "playground rules" skill carrying the house rules. Pascal may suggest new skills but cannot write or change skills in this profile.
+- R9. Builds use only libraries and assets on an approved shelf held on the Mac. Nothing in a build loads from an outside website, and code is never taken from research pages.
+- R10. One build attempt per night, made by Pascal alone. A team of helper agents is a later step, added when Pascal alone hits its ceiling.
+
+**Judging and reporting**
+- R11. A checker that runs outside Pascal judges each attempt. For 3D pages, "works" means the page loads, draws something visible, responds to the mouse, and shows no errors. Each future track defines its own checker.
+- R12. When a rung fails, the next night retries it with the previous errors given to Pascal. After three failed attempts on one rung, the climb pauses until Korab acts.
+- R13. Each night produces a short morning report: what was attempted, which model, pass or fail and why, the failure count on the rung, new proposals waiting for approval, and any suggested skills.
+- R14. Every attempt, passed or failed, is kept with its brief, result and checker verdict, so the climb's history can be reviewed later.
+
+**Running and safety**
+- R15. Research, building and checking run as scheduled Nightshift jobs inside the night window, sharing it with the evals jobs. Nothing starts outside that window.
+- R16. Research reads the open web and is treated as untrusted. Research and building are separate steps.
+- R17. Changes to Pascal (the build profile, skills and scheduled jobs) ship through Pascal's setup repository, and each live change needs Korab's go-ahead.
+
+---
+
+## Acceptance Examples
+
+- AE1. **Covers R2.** Pascal proposes a "physics sandbox" rung. Korab has not approved it. The next night, Pascal works on the current approved rung, not the proposal.
+- AE2. **Covers R11, R12.** The rung 2 page loads but draws a blank canvas. The checker fails it. The next night Pascal retries rung 2 with the blank-canvas finding in its brief. After the third failure the climb pauses and the morning report says so.
+- AE3. **Covers R9, R16.** During research Pascal reads a page with a snippet that loads a library from an outside website. The build that night uses only the shelf copy of that library, and the checker would fail any build that loads from outside.
+- AE4. **Covers R8.** Pascal finds that a shader skill would help. The morning report lists it as a suggestion, and the skill is not used until Korab approves adding it to the profile.
+
+---
+
+## Success Criteria
+
+- Three approved 3D rungs are attempted on consecutive nights on Korab's Mac, each with a checker verdict and a morning report, with no manual intervention between nights.
+- Korab can read, from the morning reports alone, how far Pascal got, where it failed, and why.
+- The climb's record is good enough to compare later variations (a different model such as the 27B Qwen, or a helper-agent team) on the same rungs.
+- A planner can build this from this document without inventing who approves what, what "works" means for a 3D page, or when the climb pauses.
+
+---
+
+## Scope Boundaries
+
+- Publishing to korabeland.com, and the public archive of failed attempts (when public: last success stays live, failures go in a browsable archive, and safety-blocked builds never appear there).
+- Changes to the publish safety-check spec. Its ban on page scripts and its 2 MB size limit must change before anything goes public.
+- Pascal coordinating a team of helper agents.
+- Racing two pipelines on the same rung.
+- Perian's existing build pipeline, which uses frontier models for review.
+- Pascal writing or improving its own skills.
+- Tracks after 3D web pages (chosen later from Pascal's research and Korab's approval).
+
+---
+
+## Key Decisions
+
+- Escalating difficulty is the measure: the point where Pascal starts failing is the capability result.
+- Korab approves every rung, so difficulty stays honest even though Pascal proposes.
+- Local only, three rungs first, to prove the loop before any public surface.
+- Pascal alone before a team, so results stay easy to attribute.
+- An approved shelf rather than open fetching, so nothing loads from outside and each library is reviewed once.
+- A fixed skill set, so changes in results come from the model and the brief, not from Pascal rewriting its own skills.
+- The "coding" Qwen tags on this Mac are the same Qwen 3.6 model with steadier sampling settings, not a separately trained coder (verified 2026-10-23). The models also read images, so Pascal can screenshot its own page.
+
+---
+
+## Dependencies / Assumptions
+
+- Pascal's unused coder, qa and research profiles exist (verified 2026-10-23); whether they still match current Hermes and model settings is unverified.
+- Assumption: Hermes can switch off automatic skill writing for a single profile. If it cannot, any new skill is blocked from use until Korab approves it.
+- Assumption: Pascal has working web search for research. Not yet verified.
+- Assumption: Pascal can complete a multi-step build unattended overnight. Rung 1 tests this.
+- Night memory: Nightshift unloads Pascal's daytime 35B model at 22:00. Building must fit the night window alongside the evals jobs on a 48 GB machine.
+- Untested: no source benchmarks specific skills against local Qwen models. The skill set follows general small-model guidance: a short skill list, each skill under about 5,000 tokens, worked examples over long references.
+
+---
+
+## Outstanding Questions
+
+### Deferred to Planning
+
+- [Affects R13] Where the morning report appears: inside the existing Nightshift digest or as its own note.
+- [Affects R11] How the checker runs a 3D page and judges "draws something visible" and "responds to the mouse" without a person watching. [Needs research]
+- [Affects R9] The first contents of the approved shelf: which Three.js version, and which free 3D assets.
+- [Affects R7] Whether rung attempts use the 35B or the 27B Qwen 3.6, or alternate between them on a rung.
+- [Affects R15] How much of the night window the playground gets alongside evals.
+- [Affects R11] Whether the checker starts from Pascal's qa profile while still running outside the builder.

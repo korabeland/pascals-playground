@@ -119,7 +119,7 @@ Further seed themes for Pascal's proposals. None is approved yet. Korab approves
 ## Scope Boundaries
 
 - When the playground goes public, its home is korabeland.github.io. Korab's brand strategy names it the experimental playground. korabeland.com stays the job-application front door and is not the playground's home.
-- Publishing to korabeland.com, and the public archive of failed attempts (when public: last success stays live, failures go in a browsable archive, and safety-blocked builds never appear there).
+- Publishing anywhere public (korabeland.github.io when it goes public), and the public archive of failed attempts (when public: last success stays live, failures go in a browsable archive, and safety-blocked builds never appear there).
 - Changes to the publish safety-check spec. Its ban on page scripts and its 2 MB size limit must change before anything goes public.
 - Pascal coordinating a team of helper agents.
 - Racing two pipelines on the same rung.

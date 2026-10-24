@@ -60,7 +60,10 @@ The existing build pipeline in Perian uses frontier models for review, so its re
 - R2. A proposed build joins the ladder only after Korab approves it. Pascal never chooses its own difficulty unapproved.
 - R3. Each rung is marked either "fresh" (built from scratch) or "build on last" (extends the last working build).
 - R4. Pascal researches potential builds itself, including what the local AI community has built on hardware like Korab's, and notes the hardware each example ran on. Research runs alongside the 3D track so that candidates for the next track are ready when the 3D climb pauses.
-- R5. The first track is interactive 3D web pages. The first version covers three approved 3D rungs.
+- R5. The first track is interactive 3D web pages. The first version covers three approved 3D rungs, in order.
+  - Rung 1 (fresh): "Pascal's Triangle", a 3D pyramid of glowing numbers rendered in ASCII characters that the viewer rotates with the mouse.
+  - Rung 2 (fresh): "Port Phillip Bay in a bottle", a sailboat on dithered water inside a glass bottle. The mouse sets the wind, and the boat heels and leaves a wake.
+  - Rung 3 (build on last, which is rung 2): "The Bay regatta", adding buoys, a race clock and a rival boat steered by Pascal, with real physics.
 
 **Building**
 - R6. Only local models build, research and check. Cloud-hosted models, even ones listed in Ollama, are excluded.
@@ -80,6 +83,31 @@ The existing build pipeline in Perian uses frontier models for review, so its re
 - R16. Research reads the open web and is treated as untrusted. Research and building are separate steps.
 - R17. Changes to Pascal (the build profile, skills and scheduled jobs) ship through Pascal's setup repository, and each live change needs Korab's go-ahead.
 
+**Run safeguards**
+- R18. Every model request has a reply length cap and is cancelled when its time limit runs out. Each attempt also has a hard limit on total elapsed time, not only a limit on inactivity.
+- R19. Pascal builds in small steps and never sends one large request. Within a night it never sends the same request twice. A retry within a night must change its input.
+- R20. Pages are written as several files, not as one long reply. A reply cut off by its length cap is recorded by the checker as a cut-off failure, separate from other failure reasons.
+- R21. Each attempt has enforced limits on total elapsed time, total tool calls and reply length. Before an attempt starts, the job confirms that the Mac is on mains power and will stay awake for the attempt's full time limit.
+- R22. Every night writes a result record, including when a run crashes or stops early, so no night is silent.
+- R23. The checker checks its own setup before Pascal starts. A broken checker or other setup fault is recorded as a setup failure. A setup failure does not count toward a rung's three failed attempts.
+- R24. The build job declares its peak memory use so Nightshift can admit it. It never runs at the same time as a 35B evals job.
+- R25. Each attempt keeps its full conversation and request log. This extends R14.
+- R26. A practice night, called rung 0, runs a trivial brief before rung 1. It proves that scheduling, limits, checker and morning report work end to end. It does not count as a rung.
+- R27. Playground nights are graded with a written report, as eval nights are. Any new way Pascal gets stuck becomes a new limit or checker rule, added through Pascal's setup repository with Korab's go-ahead (R17).
+
+---
+
+## Seed themes and inspiration
+
+The style inspiration is the Uncommon Web field guide (https://webdev.teknium.io/, by Teknium). It covers dithering, ASCII and braille graphics, shaders, physics, retro OS styles and sound. The guide loads nothing from outside sites, which matches the approved shelf. Pascal's research should record the licence and version of each library it finds, as the guide does.
+
+Further seed themes for Pascal's proposals. None is approved yet. Korab approves each one before it becomes a rung (R2).
+
+- "Two homes, one globe": a dithered globe with an arc between Melbourne and Washington, D.C.
+- "Pascal's Nebula in 3D": a fly-through sequel to the existing site post. It uses only theme names and counts that Korab approves, never note contents.
+- "The Firstmate's ship": a small 3D ship with Pascal and worker agents as crew on deck.
+- "The cognitive debt tower": a physics block tower based on Korab's post.
+
 ---
 
 ## Acceptance Examples
@@ -88,6 +116,7 @@ The existing build pipeline in Perian uses frontier models for review, so its re
 - AE2. **Covers R11, R12.** The rung 2 page loads but draws a blank canvas. The checker fails it. The next night Pascal retries rung 2 with the blank-canvas finding in its brief. After the third failure the climb pauses and the morning report says so.
 - AE3. **Covers R9, R16.** During research Pascal reads a page with a snippet that loads a library from an outside website. The build that night uses only the shelf copy of that library, and the checker would fail any build that loads from outside.
 - AE4. **Covers R8.** Pascal finds that a shader skill would help. The morning report lists it as a suggestion, and the skill is not used until Korab approves adding it to the profile.
+- AE5. **Covers R23, R12.** The checker finds its own setup broken before Pascal starts. The night is recorded as a setup failure, not a failed attempt. The rung still has all three attempts left, and the next night runs the same rung.
 
 ---
 
@@ -102,7 +131,8 @@ The existing build pipeline in Perian uses frontier models for review, so its re
 
 ## Scope Boundaries
 
-- Publishing to korabeland.com, and the public archive of failed attempts (when public: last success stays live, failures go in a browsable archive, and safety-blocked builds never appear there).
+- When the playground goes public, its home is korabeland.github.io. Korab's brand strategy names it the experimental playground. korabeland.com stays the job-application front door and is not the playground's home.
+- Publishing anywhere public (korabeland.github.io when it goes public), and the public archive of failed attempts (when public: last success stays live, failures go in a browsable archive, and safety-blocked builds never appear there).
 - Changes to the publish safety-check spec. Its ban on page scripts and its 2 MB size limit must change before anything goes public.
 - Pascal coordinating a team of helper agents.
 - Racing two pipelines on the same rung.

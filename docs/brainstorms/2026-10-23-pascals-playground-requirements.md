@@ -83,6 +83,18 @@ The existing build pipeline in Perian uses frontier models for review, so its re
 - R16. Research reads the open web and is treated as untrusted. Research and building are separate steps.
 - R17. Changes to Pascal (the build profile, skills and scheduled jobs) ship through Pascal's setup repository, and each live change needs Korab's go-ahead.
 
+**Run safeguards**
+- R18. Every model request has a reply length cap and is cancelled when its time limit runs out. Each attempt also has a hard limit on total elapsed time, not only a limit on inactivity.
+- R19. Pascal builds in small steps and never sends one large request. Within a night it never sends the same request twice. A retry within a night must change its input.
+- R20. Pages are written as several files, not as one long reply. A reply cut off by its length cap is recorded by the checker as a cut-off failure, separate from other failure reasons.
+- R21. Each attempt has enforced limits on total elapsed time, total tool calls and reply length. Before an attempt starts, the job confirms that the Mac is on mains power and will stay awake for the attempt's full time limit.
+- R22. Every night writes a result record, including when a run crashes or stops early, so no night is silent.
+- R23. The checker checks its own setup before Pascal starts. A broken checker or other setup fault is recorded as a setup failure. A setup failure does not count toward a rung's three failed attempts.
+- R24. The build job declares its peak memory use so Nightshift can admit it. It never runs at the same time as a 35B evals job.
+- R25. Each attempt keeps its full conversation and request log. This extends R14.
+- R26. A practice night, called rung 0, runs a trivial brief before rung 1. It proves that scheduling, limits, checker and morning report work end to end. It does not count as a rung.
+- R27. Playground nights are graded with a written report, as eval nights are. Any new way Pascal gets stuck becomes a new limit or checker rule, added through Pascal's setup repository with Korab's go-ahead (R17).
+
 ---
 
 ## Seed themes and inspiration
@@ -104,6 +116,7 @@ Further seed themes for Pascal's proposals. None is approved yet. Korab approves
 - AE2. **Covers R11, R12.** The rung 2 page loads but draws a blank canvas. The checker fails it. The next night Pascal retries rung 2 with the blank-canvas finding in its brief. After the third failure the climb pauses and the morning report says so.
 - AE3. **Covers R9, R16.** During research Pascal reads a page with a snippet that loads a library from an outside website. The build that night uses only the shelf copy of that library, and the checker would fail any build that loads from outside.
 - AE4. **Covers R8.** Pascal finds that a shader skill would help. The morning report lists it as a suggestion, and the skill is not used until Korab approves adding it to the profile.
+- AE5. **Covers R23, R12.** The checker finds its own setup broken before Pascal starts. The night is recorded as a setup failure, not a failed attempt. The rung still has all three attempts left, and the next night runs the same rung.
 
 ---
 

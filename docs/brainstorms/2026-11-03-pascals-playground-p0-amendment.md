@@ -29,7 +29,7 @@ Each decision keeps its date so it can be traced. D1 to D7 were made on 2026-11-
 | D6 | 2026-11-03 | Publishing: "Allow, review each". Playground pages only: scripts allowed, size cap raised, all dependencies vendored, and the captain approves each page before it goes public. | Publishing; supersedes the scope boundary on the publish safety spec |
 | D7 | 2026-11-03 | Rung 3 acceptance: "Key rules plus your eye". The checker tests named physics invariants. The captain judges feel. | Acceptance contracts, rung 3 |
 | S1 | 2026-11-03 (earlier) | Cancel target: Playground model requests are cancelled within 2 seconds of a captain message. If 2 seconds cannot be proven, daytime inference stays off. | Run times; Human priority |
-| S2 | 2026-11-03 (earlier) | The resident 35B and 9B models stay loaded through the pilot. No daytime model swaps. | Run times; supersedes the R7 open question on 35B or 27B |
+| S2 | 2026-11-03 (earlier) | The resident 35B and 9B pair is kept through the pilot with no model swaps. By day, attempts use them as loaded and never swap, load or evict a model. At night, Nightshift's existing unload and night-load rules apply unchanged. | Run times; supersedes the R7 open question on 35B or 27B |
 | S3 | 2026-11-03 (earlier) | Playground pages live under `/playground/` on korabeland.github.io, staged locally only in v1. | Publishing; supersedes the scope boundary on the public home |
 
 The "35B" and "9B" are Qwen 3.6 models already resident in Ollama. They are named by size, as in the requirements.
@@ -53,11 +53,11 @@ The "35B" and "9B" are Qwen 3.6 models already resident in Ollama. They are name
 - No daytime start before 07:15, and only after the morning standup has finished and today's night handback has been recorded.
 - A daytime attempt must finish, including cleanup, before 21:30. Nothing carries from day into night.
 - Playground admission closes at least 10 seconds before any protected scheduled job starts. It stays closed until that job finishes. Unknown activity, a missed launch or an unavailable signal means no admission.
-- The resident 35B and 9B models do the work. Playground never swaps, loads or evicts a model during the pilot (S2).
+- By day, the resident 35B and 9B models do the work. Playground never swaps, loads or evicts a model during a daytime attempt. At night, Nightshift's existing unload and night-load rules apply unchanged (S2).
 
 **Human priority (S1).** A captain message wins over any Playground request. The target is to cancel Playground's own model request and tools within 2 seconds of the message, and to admit no Playground request ahead of it. Playground never cancels, queues or reroutes the captain's work. Until that behavior is proven in a test, daytime inference is disabled. Local previews and offline preparation may continue.
 
-**Counting.** Every scored attempt, day or night, counts toward the rung's three failed attempts (R12). A human, resource or job preemption is a visible operational abort. It is recorded and totalled but does not count as a failure, so an abort cannot hide a poor result. Setup failures also do not count (R23, AE5). This abort rule is new in this amendment and takes effect when the amendment is approved.
+**Counting.** Every failed scored attempt, day or night, counts toward the rung's three failed attempts (R12). A stop caused by the attempt exceeding its time, tool, reply or memory limit is a failed attempt. Only external preemption counts as an operational abort that does not count: a captain message, a protected job boundary, or memory pressure the attempt did not cause. Setup failures also do not count (R23, AE5). All stops are recorded.
 
 ---
 
@@ -90,17 +90,17 @@ Each record holds:
 | Identity | Attempt ID, parent attempt (for a retry or resumption), day or night, rung number, theme |
 | Approval | For a daytime attempt: the approval reference (ID, time, who approved, brief and model digest it covers). For a night attempt: the Nightshift admission reference |
 | Model and profile | Profile name and configuration hash, each model's tag and digest, effective settings (applied versus unsupported), reply cap and deadlines |
-| Local-only proof | Evidence that every model was local and that no outside request was made: resolved model tags, network log, and the checker's external-request result |
+| Local-only proof | Evidence that inference and build/page requests stayed local: resolved model tags, network log, and the page checker's result. Record permitted R16 open-web research fetches separately; they are not remote inference or build/page requests. |
 | Time | Start and end, in UTC and Eastern, plus any interruption |
 | Resources | Measured peak and trace of memory, pressure and swap, set against the envelope above; request count, tool calls and elapsed time against the limits |
 | Brief and inputs | Rung brief hash, shelf manifest, skill hashes, and any previous-attempt errors given to Pascal |
 | Checker | Checker version, setup check result, each named check with pass or fail and evidence, and the final verdict |
-| Outcome | Passed, failed (with the failure kind: cut-off, broken page, timeout, other), setup failure, or operational abort |
+| Outcome | Passed, failed (with the failure kind: cut-off, broken page, timeout, memory or limit stop, other), setup failure, or external-preemption operational abort |
 | Written grade | The lab's written grade of the night (R27), including what new way of getting stuck appeared, if any |
 | Captain judgement | For rung 3 only: the captain's feel verdict and date, once given |
 | Log | Full request and conversation log (R25) |
 
-An attempt record with no written grade is incomplete. A passed rung stays "pending captain" until rung 3's feel verdict is recorded.
+An attempt record with no written grade is incomplete. Only a checker-passed rung 3 attempt stays "pending captain" until its feel verdict is recorded. Rungs 1 and 2 are final when their checker passes.
 
 ---
 
@@ -133,9 +133,9 @@ A checker cannot read a canvas. So every page exposes a function `window.playgro
 
 - C1. Setup: the checker proved itself on a known-good page before the attempt. If not, the night is a setup failure (R23).
 - C2. Loads from local files only, within 10 seconds, and shows no console error or page error.
-- C3. No request leaves the machine, and no file is loaded from an outside site (R9). Every dependency is on the approved shelf.
+- C3. No remote inference or remote build/page request leaves the machine, and no file is loaded from an outside site (R9). Permitted R16 open-web research fetches are recorded separately and do not count as page requests. Every dependency is on the approved shelf.
 - C4. Written as several files, not one long reply (R20). Output is not cut off. A cut-off is recorded as its own failure kind.
-- C5. Draws something visible: the picture changes between two frames of a fixed-seed run by more than a stated pixel difference. The threshold is set in the checker and is checked against a blank page that must fail.
+- C5. Draws something visible in a fixed-seed run. The checker distinguishes it from a blank page, which must fail.
 - C6. Responds to the mouse: a scripted mouse move or drag changes both the exposed state and the drawn picture.
 - C7. Runs under the checker's fake clock without error for 60 seconds of simulated time.
 - C8. Stays within the attempt limits (R18, R21) and the memory envelope.
@@ -145,7 +145,7 @@ A checker cannot read a canvas. So every page exposes a function `window.playgro
 Rung 0 is not scored and does not count as a rung. It must show that the whole loop works. It passes only if all of these hold:
 
 - A trivial multi-file interactive page passes C1 to C8.
-- Each deliberate trial ends with the right outcome and a complete record: request timeout, cut-off reply, memory warning stop, captain-message yield within 2 seconds, preemption at a protected job boundary, a checker that fails on purpose, and a crashed run (R22).
+- Each deliberate trial ends with the right outcome and a complete record: request timeout, cut-off reply, a memory warning caused by the attempt that stops and counts as a failed attempt, captain-message yield within 2 seconds, external preemption at a protected job boundary, a checker that fails on purpose, and a crashed run (R22).
 - A broken checker setup is recorded as a setup failure and the rung's failure count does not change (AE5).
 - Measured peak memory is recorded against the envelope, and the report shows where the envelope held or did not.
 - A morning report is produced for the run, with a written grade.
@@ -209,7 +209,7 @@ This replaces the earlier wording that the publish safety-check spec's script ba
 - Every dependency is vendored with its licence and version. A page loads nothing at runtime from an outside site.
 - The captain approves each page before it goes public. The builder has no push or publish ability. A worker prepares a reviewable branch, and the captain's approval is the publish step, because merging to the site's main branch deploys it.
 - Before the captain is asked, the exported bundle is reviewed for private content, unsafe code, local-only assets and licence and source details.
-- In v1, pages are staged locally only. The live site is not changed. Whether the site may carry a Playground section at all, given its present one-page design, is a separate site decision and is out of scope here.
+- In v1, pages are staged locally only. The live site is not changed.
 - Failed attempts stay private (D4). There is no public archive of failures in v1.
 
 ---
@@ -234,6 +234,5 @@ To avoid contradiction, these places in `2026-10-23-pascals-playground-requireme
 
 - The size cap for published Playground pages (before the first page goes public).
 - Where private records are stored, and the runner's language and test command (P1, not approved).
-- Whether the site may carry a Playground section (site decision).
 - The tighter memory envelope, if rung 0 measurements justify one.
 - Physics beyond the named invariants is the captain's judgement of feel, not a checker rule.

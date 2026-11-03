@@ -38,7 +38,7 @@ Required broken pages, at minimum:
 | `blank-canvas` | nothing visible drawn |
 | `no-mouse-response` | mouse changes neither state nor picture |
 | `console-error` | console or page error |
-| `external-request` | request to an outside site |
+| `external-request` | page makes a remote request during page execution; permitted R16 research fetches are not page requests |
 | `timeout` | page does not finish loading in time |
 | `truncated-output` | cut-off, recorded as its own failure kind |
 | `broken-setup` | checker setup failure, with the rung's failure count unchanged |

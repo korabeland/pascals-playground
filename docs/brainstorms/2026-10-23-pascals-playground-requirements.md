@@ -91,7 +91,7 @@ The existing build pipeline in Perian uses frontier models for review, so its re
 - R19. Pascal builds in small steps and never sends one large request. Within a night it never sends the same request twice. A retry within a night must change its input.
 - R20. Pages are written as several files, not as one long reply. A reply cut off by its length cap is recorded by the checker as a cut-off failure, separate from other failure reasons.
 - R21. Each attempt has enforced limits on total elapsed time, total tool calls and reply length. Before an attempt starts, the job confirms that the Mac is on mains power and will stay awake for the attempt's full time limit.
-- R22. Every night writes a result record, including when a run crashes or stops early, so no night is silent.
+- R22. Every attempt writes a result record, including daytime attempts and runs that crash or stop early, so no attempt is silent. The full record contract is in the Phase 0 amendment.
 - R23. The checker checks its own setup before Pascal starts. A broken checker or other setup fault is recorded as a setup failure. A setup failure does not count toward a rung's three failed attempts.
 - R24. The build job declares its peak memory use so Nightshift can admit it. It never runs at the same time as a 35B evals job. The memory envelope is a 4 GiB reserve plus 4 GiB for browser and tools plus 6 GiB for model growth (amendment, Memory envelope).
 - R25. Each attempt keeps its full conversation and request log. This extends R14.

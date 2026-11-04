@@ -52,7 +52,7 @@ The "35B" and "9B" are models already resident in Ollama. They are named by size
 **Day.** Every daytime attempt needs the captain's approval for that single run. A daytime attempt lasts at most 20 minutes, counting cleanup. Rules:
 
 - No daytime start before 07:15, and only after the morning standup has finished and today's night handback has been recorded.
-- A daytime attempt must finish, including cleanup, before 21:30. Nothing carries from day into night.
+- A daytime build run must finish, including cleanup, before 21:30. Its screenshots and code-check result are saved for the visual check on the next night; no daytime model load is needed.
 - Playground admission closes at least 10 seconds before any protected scheduled job starts. It stays closed until that job finishes. Unknown activity, a missed launch or an unavailable signal means no admission.
 - By day, the resident 35B and 9B models do the work. Playground never swaps, loads or evicts a model during a daytime attempt. At night, Nightshift's existing unload and night-load rules apply unchanged (S2).
 
@@ -96,12 +96,12 @@ Each record holds:
 | Resources | Measured peak and trace of memory, pressure and swap, set against the envelope above; request count, tool calls and elapsed time against the limits |
 | Brief and inputs | Rung brief hash, shelf manifest, skill hashes, and any previous-attempt errors given to Pascal |
 | Checker | Checker version, setup check result, each named check with pass or fail and evidence, and the code check's verdict |
-| Visual check | Model tag and digest, calibration reference, screenshot hashes, the verdict and the model's written findings, and the final combined verdict. Recorded apart from the builder's score and never given to Pascal |
-| Outcome | Passed, failed (with the failure kind: cut-off, broken page, timeout, memory or limit stop, other), setup failure, or external-preemption operational abort |
+| Visual check | Model tag and digest, calibration reference, screenshot hashes, the verdict and the model's written findings, and the final combined verdict. Until the verdict is recorded, a daytime attempt reads "awaiting visual check". Recorded apart from the builder's score and never given to Pascal |
+| Outcome | Awaiting visual check, passed, failed (with the failure kind: cut-off, broken page, timeout, memory or limit stop, other), setup failure, or external-preemption operational abort |
 | Written grade | The lab's written grade of the night (R27), including what new way of getting stuck appeared, if any |
 | Log | Full request and conversation log (R25) |
 
-An attempt record with no written grade is incomplete. A rung 1, 2 or 3 attempt is final when the code check and the visual check have both ruled. No attempt waits on a captain verdict (D11).
+An attempt record with no written grade is incomplete. A daytime attempt with a code-check result stays "awaiting visual check" and is neither passed nor failed until the next night's visual verdict is recorded. An attempt is final only when the code check and visual check have both ruled. No attempt waits on a captain verdict (D11).
 
 ---
 
@@ -124,7 +124,7 @@ Passing a rung is not public clearance. Failing a rung is not public at all.
 
 ## Acceptance contracts
 
-These pass conditions are fixed. Changing one needs an amendment that the captain approves. They apply to the checker, which runs outside Pascal (A3, R11) and never to Pascal's own judgement of its page. The checker has two parts: the code check (C1 to C8 and each rung's conditions) and the visual check (D11). An attempt passes a rung only if both pass.
+These pass conditions are fixed. Changing one needs an amendment that the captain approves. They apply to the checker, which runs outside Pascal (A3, R11) and never to Pascal's own judgement of its page. The checker has two parts: the code check (C1 to C8 and each rung's conditions) and the visual check (D11). An attempt passes a rung only if both pass. A daytime attempt with a passing code check remains "awaiting visual check" until its screenshots are judged on the next night; it is neither passed nor failed before then.
 
 ### Pages report their state
 
@@ -212,7 +212,7 @@ The visual check is a second judge beside the code check. It looks at screenshot
   - Every severe visible fault is caught on all repeats.
   - Agreement is high on held-out pages and between repeats.
   Until a model passes, the visual check does not judge anything. A model that fails calibration is not used, and the failure is recorded.
-- **When it runs.** After the builder unloads, one review at a time, inside the 120-minute night attempt and the memory envelope. A review takes about 10 minutes including model load and release. Estimates: Qwen3-VL 4B is about 3 GiB stored with a 5 to 9 GiB peak. Gemma 4 26B has a 19 to 23 GiB peak and runs sequentially only. These are estimates until measured at rung 0. The envelope stops it like any other process.
+- **When it runs.** For a night attempt, the visual check runs after the builder unloads, one review at a time, inside the 120-minute attempt and the memory envelope. A daytime attempt saves its screenshots and code-check result, then its visual check runs on the next night after that night's builder work, as part of Nightshift's normal night loading. No model is loaded during the daytime attempt. A review takes about 10 minutes including model load and release. Estimates: Qwen3-VL 4B is about 3 GiB stored with a 5 to 9 GiB peak. Gemma 4 26B has a 19 to 23 GiB peak and runs sequentially only. These are estimates until measured at rung 0. The envelope stops it like any other process.
 - **Records.** The verdict and findings are recorded separately from the builder's score. They are never fed into Pascal's retry feedback (R12), so Pascal cannot tune its pages to the judge.
 - **Not built in P0.** This section is a contract. Building the visual check, its fixtures and its calibration run is P1 or later and needs the captain's decision.
 

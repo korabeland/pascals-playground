@@ -45,10 +45,23 @@ Required broken pages, at minimum:
 
 Each rung also gets one broken page per named condition in its acceptance contract (for example, rung 3 gets a page that breaks the no-go zone rule and one that breaks frame-rate independence). A fixture file also records the finding the checker is expected to report, and the test compares against it.
 
+## Visual-check calibration
+
+The visual check (amendment, D11) is a model, so it gets tested against fixtures before it may judge anything. These tests are the one place a real local model runs, in a separate calibration run that is not part of the one-command suite. They use screenshots of fixture pages only.
+
+- **Known-good set.** Screenshots of the known-good pages for each rung. The visual check must pass them.
+- **One-defect broken set.** Screenshots of broken pages, each with one defect that is visible in a screenshot (blank canvas, missing numbers, boat outside the bottle, water that is a flat block of one colour, and similar). The visual check must fail every one and name the defect.
+- **Held-out set.** Known-good and broken pages written after the visual check's prompt was fixed, and never used to tune it. Agreement with the expected verdict must be high.
+- **Repeats.** Every page is reviewed several times. Every severe visible fault is caught on all repeats, and verdicts agree between repeats.
+- **Ingestion controls.** These run first and prove the model really reads the image: a screenshot with a known word or colour block is described correctly, the same prompt with the image removed or blanked fails to give that answer, and a shuffled or swapped image changes the answer. A model that answers the same with no image fails the controls and is not scored.
+- **Fixture expectations.** Each fixture records its expected verdict and, for broken pages, the expected defect. The calibration run compares against it and writes a report. The thresholds for "high" agreement are set when the fixtures exist.
+- **Fallback.** If `qwen3-vl:4b` fails, the same calibration is run on `gemma-4-26b`. If both fail, the visual check stays off and the captain decides what happens next. No cloud model is used.
+- **Separation.** Visual-check output is stored apart from the builder's score and is never placed in Pascal's retry feedback. A test checks that it is not.
+
 ## Fake clock and services
 
 - A fake clock replaces real time. Tests advance it by hand, so a 120-minute limit or a 21:30 cutoff takes no real time. Tests use a time zone with daylight saving to cover America/New_York.
-- A fake model service can be told to stall, cut off, return the same request twice, or answer instantly. A stalled request must release the runner when the deadline passes.
+- A fake model service (also used to fake the visual check in the normal suite) can be told to stall, cut off, return the same request twice, or answer instantly. A stalled request must release the runner when the deadline passes.
 - A fake Nightshift admission and fake memory, swap and power readings drive the memory envelope, the 06:00 cutoff and the protected-job boundaries.
 - A fake captain message checks that Playground requests are cancelled within 2 seconds and that no Playground request goes ahead of the message.
 

@@ -26,7 +26,7 @@ The existing build pipeline in Perian uses frontier models for review, so its re
 
 - A1. Korab: sets themes and examples, approves proposed builds and new skills, reads the morning report.
 - A2. Pascal (build profile): researches, proposes builds, and makes one scored build attempt per night using only local models, plus daytime attempts the captain approves one by one.
-- A3. Checker: judges whether a build works. Runs outside Pascal and is never the builder.
+- A3. Checker: judges whether a build works, with a code check and a visual check (amendment, D11). Runs outside Pascal and is never the builder.
 - A4. Nightshift: schedules the overnight window in which research, building and checking run, alongside the evals night jobs.
 
 ---
@@ -76,7 +76,7 @@ The existing build pipeline in Perian uses frontier models for review, so its re
 - R10. At most one night attempt per night, made by Pascal alone, with no per-run approval. Daytime attempts are allowed only with Korab's approval for each run (amendment, Run times). A team of helper agents is a later step, added when Pascal alone hits its ceiling.
 
 **Judging and reporting**
-- R11. A checker that runs outside Pascal judges each attempt. For 3D pages, "works" means the page loads, draws something visible, responds to the mouse, and shows no errors. Each future track defines its own checker.
+- R11. A checker that runs outside Pascal judges each attempt. For 3D pages, "works" means the page loads, draws something visible, responds to the mouse, and shows no errors. A local visual check on screenshots must also pass; an attempt passes only if both do (amendment, D11). Each future track defines its own checker.
 - R12. When a rung fails, the next attempt retries it with the previous errors given to Pascal. After three failed attempts on one rung, the climb pauses until Korab acts.
 - R13. Each night produces a short morning report: what was attempted, which model, pass or fail and why, the failure count on the rung, new proposals waiting for approval, and any suggested skills.
 - R14. Every attempt, passed or failed, is kept privately with its brief, result, checker verdict and written grade, so the climb's history can be reviewed later. The full record contract is in the amendment.

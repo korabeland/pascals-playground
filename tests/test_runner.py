@@ -9,7 +9,7 @@ from datetime import timedelta
 
 import pytest
 
-from playground.contracts import Limits, Reply, Request, Tool
+from playground.contracts import Limits, Reading, Reply, Request, Tool
 
 
 def events(record, kind):
@@ -509,6 +509,55 @@ def test_swap__growth_spread_beyond_thirty_seconds__does_not_accumulate_forever(
         gateway_factory=lambda clock, spec: DelayedGateway(clock, spec.profile_hash, spec.models),
     )
     assert record["outcome"]["status"] == "passed"
+
+
+def test_swap__cached_baseline__does_not_refresh_measurement_age(rig):
+    from playground.fakes import FakeGateway, FakeHost
+
+    class CachedBaselineHost(FakeHost):
+        def memory(self):
+            now = self.clock.monotonic()
+            if now < 6:
+                return Reading(0, 20, 0)
+            if now < 32:
+                return Reading(now, 20, 0.1)
+            return Reading(now, 20, 0.5)
+
+    class ReleaseAfterBoundaryGateway(FakeGateway):
+        def poll(self, request_id):
+            if self.clock.monotonic() < 34:
+                return None
+            return super().poll(request_id)
+
+    record = rig(
+        actions=(Request("wait through cached readings"),),
+        host_factory=lambda clock, memory, priority: CachedBaselineHost(clock, memory, priority),
+        gateway_factory=lambda clock, spec: ReleaseAfterBoundaryGateway(
+            clock, spec.profile_hash, spec.models
+        ),
+    )
+    assert record["outcome"]["status"] == "passed"
+
+
+def test_swap__half_gib_growth_at_thirty_second_boundary__aborts(rig):
+    from playground.fakes import FakeHost
+
+    class BoundarySwapHost(FakeHost):
+        def memory(self):
+            now = self.clock.monotonic()
+            if now < 2:
+                return Reading(0, 20, 0)
+            if now < 30:
+                return Reading(now, 20, 0.1)
+            return Reading(now, 20, 0.5)
+
+    record = rig(
+        actions=(Request("wait for boundary"),),
+        host_factory=lambda clock, memory, priority: BoundarySwapHost(clock, memory, priority),
+        modes=("stall",),
+    )
+    assert record["outcome"]["kind"] == "swap_growth"
+    assert record["outcome"]["status"] == "failed"
 
 
 def test_night__admission_lost_before_start__no_model_work(rig):

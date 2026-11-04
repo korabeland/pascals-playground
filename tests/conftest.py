@@ -36,6 +36,7 @@ def rig(tmp_path):
         approval_changes=None,
         attempt_id="attempt-1",
         gateway_factory=None,
+        host_factory=None,
         tools_factory=None,
     ):
         start = at or (now if mode == "day" else now.replace(hour=3) + timedelta(days=1))
@@ -62,7 +63,9 @@ def rig(tmp_path):
         clock = FakeClock(start)
         services = Services(
             clock,
-            FakeHost(clock, memory, priority),
+            host_factory(clock, memory, priority)
+            if host_factory
+            else FakeHost(clock, memory, priority),
             gateway_factory(clock, spec)
             if gateway_factory
             else FakeGateway(

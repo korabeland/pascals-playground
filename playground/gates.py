@@ -154,10 +154,10 @@ class Guard:
                 raise Stop("memory_headroom", outcome)
             if admission and m.awake_seconds < self.spec.limits.elapsed_seconds:
                 raise Stop("awake_not_guaranteed", "setup_failure")
-            self.swaps = [(t, v) for t, v in self.swaps if mono - t <= 30]
+            self.swaps = [(t, v) for t, v in self.swaps if 0 <= m.at - t <= 30]
             if self.swaps and m.swap_gib - min(v for _, v in self.swaps) >= 0.5:
                 raise Stop("swap_growth", outcome)
-            self.swaps.append((mono, m.swap_gib))
+            self.swaps.append((m.at, m.swap_gib))
 
         if sampled:
             if self.gateway.identity() != (self.spec.profile_hash, self.spec.models):

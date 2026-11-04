@@ -137,6 +137,32 @@ def test_priority__unknown_or_stale_during_run__records_setup_failure(rig, chang
     assert events(record, "cancellation")[-1]["request_ack"] is True
 
 
+@pytest.mark.parametrize(
+    "countdown,priority,expected_status,expected_reason",
+    [
+        (float("nan"), {}, "setup_failure", "priority_unknown"),
+        (float("inf"), {}, "setup_failure", "priority_unknown"),
+        (float("-inf"), {}, "setup_failure", "priority_unknown"),
+        (float("nan"), {"captain_active": True}, "operational_abort", "captain_activity"),
+        (float("inf"), {"protected_active": True}, "operational_abort", "protected_job"),
+    ],
+)
+def test_priority__invalid_protected_countdown__fails_closed_unless_preempted(
+    rig, countdown, priority, expected_status, expected_reason
+):
+    priority = {**priority, "protected_in_seconds": countdown}
+    record = rig(
+        actions=(Request("owned request"), Request("must never start")),
+        priority=((1, priority),),
+        modes=("stall",),
+    )
+    assert record["outcome"]["status"] == expected_status
+    assert record["outcome"]["kind"] == expected_reason
+    assert len(events(record, "request")) == 1
+    assert events(record, "cancellation")[-1]["request_ack"] is True
+    assert record["outcome"]["counts_as_failure"] is False
+
+
 def test_request__deadline_precedes_later_priority_unknown__counts_failed_attempt(rig):
     limits = Limits(request_seconds=2)
     record = rig(

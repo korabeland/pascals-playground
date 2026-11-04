@@ -81,6 +81,15 @@ class Guard:
         p = self.host.priority()
         if not math.isfinite(p.at) or not 0 <= mono - p.at <= 5 or not p.known:
             raise Stop("priority_unknown", "setup_failure")
+        countdown = p.protected_in_seconds
+        if (
+            countdown is not None
+            and not math.isfinite(countdown)
+            and not p.captain_active
+            and not p.protected_active
+        ):
+            self.lease.close("priority_unknown", mono)
+            raise Stop("priority_unknown", "setup_failure")
         reason = None
         if p.captain_active:
             reason = "captain_activity"
@@ -88,10 +97,7 @@ class Guard:
             reason = "lease_lost"
         elif p.eval_35b_active:
             reason = "35b_eval"
-        elif p.protected_active or (
-            p.protected_in_seconds is not None
-            and (not math.isfinite(p.protected_in_seconds) or p.protected_in_seconds <= 10)
-        ):
+        elif p.protected_active or (countdown is not None and countdown <= 10):
             reason = "protected_job"
         elif self.spec.mode == "day" and not (p.standup_finished and p.handback_recorded):
             reason = "morning_not_ready"

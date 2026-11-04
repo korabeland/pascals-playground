@@ -9,7 +9,7 @@ phase: P0
 
 ## Summary
 
-This amendment records the captain's decisions of 2026-11-03 on the build plan. It also fixes the approval and record rules, and the pass conditions for rungs 0 to 3. It changes the requirements document, and that document now points here. Where the two disagree, this amendment wins, and the superseded wording in the requirements has been edited to match.
+This amendment records the captain's decisions of 2026-11-03 on the build plan. It also fixes the approval and record rules, and the pass conditions for rungs 0 to 3. It changes the requirements document, and that document now points here. Where the two disagree, this amendment wins, and the superseded wording in the requirements has been edited to match. Decision D11 (2026-11-04) later removed the captain-feel rule and deferred any visual checker; see the D11 row.
 
 Only Phase 0 (P0) is approved. P0 is documents only: this amendment, the record and approval contract, the acceptance contracts, and the test conventions in `docs/testing-conventions.md`. Phases P1 to P7 are not approved. Nothing in this change builds a runner, profile, scheduler, checker or site page. After this amendment is reviewed, P1 and later come back as a fresh captain decision (held as `pascals-playground-p1-approval`).
 
@@ -17,7 +17,7 @@ Only Phase 0 (P0) is approved. P0 is documents only: this amendment, the record 
 
 ## Decisions and where they land
 
-Each decision keeps its date so it can be traced. D1 to D7 were made on 2026-11-03 against the build plan. S1 to S3 were settled earlier the same day.
+Each decision keeps its date so it can be traced. D1 to D7 were made on 2026-11-03 against the build plan. S1 to S3 were settled earlier the same day. D11 was made on 2026-11-04 and amends D7.
 
 | ID | Date | Decision | Where it lands |
 | --- | --- | --- | --- |
@@ -27,12 +27,13 @@ Each decision keeps its date so it can be traced. D1 to D7 were made on 2026-11-
 | D4 | 2026-11-03 | Failed attempts: "Keep private". Private records with written grades. Only passed rungs become site candidates. | Records; Publishing; supersedes the public failure archive wording |
 | D5 | 2026-11-03 | Later themes, once rung 3 is approved: Two homes, one globe; Pascal's Nebula in 3D (approved names and counts only); The Firstmate's ship. Not approved: the cognitive debt tower. | Later themes; supersedes the seed theme list |
 | D6 | 2026-11-03 | Publishing: "Allow, review each". Playground pages only: scripts allowed, size cap raised, all dependencies vendored, and the captain approves each page before it goes public. | Publishing; supersedes the scope boundary on the publish safety spec |
-| D7 | 2026-11-03 | Rung 3 acceptance: "Key rules plus your eye". The checker tests named physics invariants. The captain judges feel. | Acceptance contracts, rung 3 |
+| D7 | 2026-11-03 | Rung 3 acceptance: "Key rules plus your eye". The checker tests named physics invariants. ~~The captain judges feel.~~ The feel clause is superseded by D11. The named-physics-invariants rule stands. | Acceptance contracts, rung 3 |
+| D11 | 2026-11-04 | Judging in the early phases: "Let's push the visual checker to a later phase. I want to have some early results first and actual pages. We can improve the process and add the visual checker on a needs basis, or just to experiment." A pass is decided by the deterministic code check alone. The captain no longer judges feel before a pass, but still approves each page before it goes public (D6). A local visual checker (Qwen3-VL, with Gemma as fallback) may be added in a later optional phase, when results show a need or as an experiment. Nothing commits the project to building it. | Acceptance contracts; Records; Later phase: visual checker; supersedes D7's feel clause |
 | S1 | 2026-11-03 (earlier) | Cancel target: Playground model requests are cancelled within 2 seconds of a captain message. If 2 seconds cannot be proven, daytime inference stays off. | Run times; Human priority |
 | S2 | 2026-11-03 (earlier) | The resident 35B and 9B pair is kept through the pilot with no model swaps. By day, attempts use them as loaded and never swap, load or evict a model. At night, Nightshift's existing unload and night-load rules apply unchanged. | Run times; supersedes the R7 open question on 35B or 27B |
 | S3 | 2026-11-03 (earlier) | Playground pages live under `/playground/` on korabeland.github.io, staged locally only in v1. | Publishing; supersedes the scope boundary on the public home |
 
-The "35B" and "9B" are Qwen 3.6 models already resident in Ollama. They are named by size, as in the requirements.
+The "35B" and "9B" are models already resident in Ollama. They are named by size, as in the requirements. The 35B is a Qwen 3.6 model. The 9B is a Qwen 3.5 model (`qwen3.5-9b`), not Qwen 3.6.
 
 ---
 
@@ -97,10 +98,9 @@ Each record holds:
 | Checker | Checker version, setup check result, each named check with pass or fail and evidence, and the final verdict |
 | Outcome | Passed, failed (with the failure kind: cut-off, broken page, timeout, memory or limit stop, other), setup failure, or external-preemption operational abort |
 | Written grade | The lab's written grade of the night (R27), including what new way of getting stuck appeared, if any |
-| Captain judgement | For rung 3 only: the captain's feel verdict and date, once given |
 | Log | Full request and conversation log (R25) |
 
-An attempt record with no written grade is incomplete. Only a checker-passed rung 3 attempt stays "pending captain" until its feel verdict is recorded. Rungs 1 and 2 are final when their checker passes.
+An attempt record with no written grade is incomplete. A rung 1, 2 or 3 attempt is final when its checker rules. No attempt waits on a captain verdict (D11).
 
 ---
 
@@ -175,7 +175,7 @@ Passes C1 to C8 and all of these:
 
 ### Rung 3: The Bay regatta (extends the passed rung 2 page)
 
-The page extends the passed rung 2 artifact, and the record names its parent attempt. It passes C1 to C8 and all of rung 2's conditions again (R2a to R2f), plus the following. The checker is fixed by D7: named physics invariants, then the captain's judgement of feel.
+The page extends the passed rung 2 artifact, and the record names its parent attempt. It passes C1 to C8 and all of rung 2's conditions again (R2a to R2f), plus the following. The checker is fixed by D7: named physics invariants. The captain no longer judges feel (D11).
 
 Required state: buoys with positions, a race clock, the player boat, the rival boat, and the page's own stated physics parameters (no-go angle, top speed per unit of wind, and so on). The checker reads the page's stated parameters and tests the invariants against them.
 
@@ -192,11 +192,11 @@ Named physics invariants, each tested with the fake clock:
 - P9. Course: there are at least 3 buoys. Rounding them is recorded in order. A boat cannot pass through a buoy, or the page states how contact is handled.
 - P10. Rival: the rival boat moves on its own, follows P1 to P5 like the player, and does not occupy the same place as the player boat.
 
-Captain judgement of feel: after the checker passes, the captain looks at the page and judges whether it feels like sailing: wind, heel, wake, steering of the rival and the race itself. This is the captain's eye and is not scripted. Rung 3 is passed only when the checker passes and the captain records a feel verdict. If the captain's verdict is "not yet", the attempt fails with the note attached for the next try.
+Rung 3 is passed when the checker passes. The captain does not judge feel before a pass (D11). Physics beyond the named invariants is not a pass condition in the early phases. The captain still looks at the page when deciding whether to make it public (D6).
 
 ### Only passed rungs become site candidates
 
-A rung is a site candidate only if the checker passed it (and, for rung 3, the captain's feel verdict is recorded). Failed attempts and setup failures stay private. No failed page is exported, linked or archived.
+A rung is a site candidate only if the checker passed it. Passing does not make a page public: the captain still approves each page first (D6). Failed attempts and setup failures stay private. No failed page is exported, linked or archived.
 
 ---
 
@@ -211,6 +211,17 @@ This replaces the earlier wording that the publish safety-check spec's script ba
 - Before the captain is asked, the exported bundle is reviewed for private content, unsafe code, local-only assets and licence and source details.
 - In v1, pages are staged locally only. The live site is not changed.
 - Failed attempts stay private (D4). There is no public archive of failures in v1.
+
+---
+
+## Later phase: visual checker (D11)
+
+In the early phases a pass is decided by the deterministic code check alone. A visual checker is deferred. It may be added in a later optional phase, when early results show a need or as an experiment. This is not a commitment to build it, and nothing in P0 to P7 depends on it.
+
+If it is ever added, it needs a new captain decision first. The design ideas to start from are:
+
+- A local vision model on screenshots that stay on the Mac, with no cloud model. Qwen3-VL (`qwen3-vl:4b`) first, with `gemma-4-26b` as the fallback.
+- A calibration step on known-good and one-defect broken pages before it may judge anything, including a test that the model really reads the image.
 
 ---
 
@@ -235,4 +246,4 @@ To avoid contradiction, these places in `2026-10-23-pascals-playground-requireme
 - The size cap for published Playground pages (before the first page goes public).
 - Where private records are stored, and the runner's language and test command (P1, not approved).
 - The tighter memory envelope, if rung 0 measurements justify one.
-- Physics beyond the named invariants is the captain's judgement of feel, not a checker rule.
+- Whether and when to add a visual checker (D11). It is deferred and uncommitted.

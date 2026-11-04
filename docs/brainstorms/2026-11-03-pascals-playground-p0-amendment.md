@@ -222,7 +222,6 @@ If it is ever added, it needs a new captain decision first. The design ideas to 
 
 - A local vision model on screenshots that stay on the Mac, with no cloud model. Qwen3-VL (`qwen3-vl:4b`) first, with `gemma-4-26b` as the fallback.
 - A calibration step on known-good and one-defect broken pages before it may judge anything, including a test that the model really reads the image.
-- Its results recorded apart from the builder's score and never given to Pascal as retry feedback.
 
 ---
 

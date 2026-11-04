@@ -46,7 +46,7 @@ Open-web research is a separate stage allowed by R16. P1 supplies no research st
 
 ## Private records and counting
 
-The reserved live record location is `~/Library/Application Support/PascalsPlayground/records`, shown in Finder as the user's Library, Application Support, PascalsPlayground, records folder. P1 never creates or uses that live location. Tests and the demonstration receive explicit scratch directories outside the repository, and paths resolving into the repository are rejected.
+The reserved live record location is `~/Library/Application Support/PascalsPlayground/records`, shown in Finder as the user's Library, Application Support, PascalsPlayground, records folder. P1 never creates or uses that live location. Tests and the recovery command use explicit records directories outside the repository, and paths resolving into the repository are rejected.
 
 Records use SQLite transactions with write-ahead logging and full synchronous commits. The start snapshot precedes every gateway call, including identity inspection. Events capture request and reply content, tool calls, configuration, memory traces, limits, timestamps, checker evidence and cancellation. A crash preserves the last committed elapsed time and observation. The final snapshot contains every field in the P0 record contract and a written grade. No personal conversation, memory or vault is read or included.
 

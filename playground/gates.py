@@ -152,10 +152,13 @@ class Guard:
                 raise Stop("mains_lost", "setup_failure" if admission else "operational_abort")
             if m.free_gib < (RESERVE_GIB + TOOLS_GIB + MODEL_GROWTH_GIB if admission else RESERVE_GIB):
                 raise Stop("memory_headroom", outcome)
-            if admission and m.awake_seconds < self.spec.limits.elapsed_seconds:
+            awake_remaining = m.awake_seconds - (mono - m.at)
+            if admission and awake_remaining < self.spec.limits.elapsed_seconds:
                 raise Stop("awake_not_guaranteed", "setup_failure")
-            self.swaps = [(t, v) for t, v in self.swaps if 0 <= m.at - t <= 30]
-            if self.swaps and m.swap_gib - min(v for _, v in self.swaps) >= 0.5:
+            latest_swap_at = max(m.at, max((t for t, _ in self.swaps), default=m.at))
+            self.swaps = [(t, v) for t, v in self.swaps if 0 <= latest_swap_at - t <= 30]
+            baseline = [v for t, v in self.swaps if t <= m.at]
+            if baseline and m.swap_gib - min(baseline) >= 0.5:
                 raise Stop("swap_growth", outcome)
             self.swaps.append((m.at, m.swap_gib))
 

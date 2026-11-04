@@ -560,6 +560,83 @@ def test_swap__half_gib_growth_at_thirty_second_boundary__aborts(rig):
     assert record["outcome"]["status"] == "failed"
 
 
+def test_swap__older_cached_reading__preserves_newer_baseline(rig):
+    from playground.fakes import FakeGateway, FakeHost
+
+    class OutOfOrderSwapHost(FakeHost):
+        def memory(self):
+            now = self.clock.monotonic()
+            if now < 2:
+                return Reading(0, 20, 0)
+            if now < 4:
+                return Reading(2, 20, 0)
+            if now < 6:
+                return Reading(0, 20, 0)
+            if now < 32:
+                return Reading(now, 20, 0.1)
+            return Reading(now, 20, 0.5)
+
+    class ReleaseAfterBoundaryGateway(FakeGateway):
+        def poll(self, request_id):
+            if self.clock.monotonic() < 34:
+                return None
+            return super().poll(request_id)
+
+    record = rig(
+        actions=(Request("wait through out-of-order reading"),),
+        host_factory=lambda clock, memory, priority: OutOfOrderSwapHost(clock, memory, priority),
+        gateway_factory=lambda clock, spec: ReleaseAfterBoundaryGateway(
+            clock, spec.profile_hash, spec.models
+        ),
+    )
+    assert record["outcome"]["kind"] == "swap_growth"
+
+
+@pytest.mark.parametrize("awake_seconds,expected", [(1200, "setup_failure"), (1202, "passed")])
+def test_admission__initial_awake_guarantee__subtracts_reading_age(rig, awake_seconds, expected):
+    from playground.fakes import FakeHost
+
+    class CachedAwakeHost(FakeHost):
+        def __init__(self, clock, memory_changes, priority_changes):
+            super().__init__(clock, memory_changes, priority_changes)
+            clock.seconds = 4
+
+        def memory(self):
+            return Reading(2, 20, awake_seconds=awake_seconds)
+
+    record = rig(
+        host_factory=lambda clock, memory, priority: CachedAwakeHost(clock, memory, priority),
+    )
+    assert record["outcome"]["status"] == expected
+    if expected == "setup_failure":
+        assert record["outcome"]["kind"] == "awake_not_guaranteed"
+
+
+@pytest.mark.parametrize("awake_seconds,expected", [(1200, "setup_failure"), (1202, "passed")])
+def test_admission__post_setup_awake_guarantee__subtracts_reading_age(rig, awake_seconds, expected):
+    from playground.fakes import FakeHost, FakeTools
+
+    class DelayedSetupTools(FakeTools):
+        def setup(self):
+            self.clock.sleep(4)
+            return super().setup()
+
+    class CachedAwakeHost(FakeHost):
+        def memory(self):
+            now = self.clock.monotonic()
+            if now < 4:
+                return Reading(now, 20)
+            return Reading(2, 20, awake_seconds=awake_seconds)
+
+    record = rig(
+        host_factory=lambda clock, memory, priority: CachedAwakeHost(clock, memory, priority),
+        tools_factory=lambda clock: DelayedSetupTools(clock),
+    )
+    assert record["outcome"]["status"] == expected
+    if expected == "setup_failure":
+        assert record["outcome"]["kind"] == "awake_not_guaranteed"
+
+
 def test_night__admission_lost_before_start__no_model_work(rig):
     record = rig(mode="night", actions=(Request("never"),), priority=((0, {"night_admitted": False}),))
     assert record["outcome"]["kind"] == "night_admission_lost"

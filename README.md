@@ -18,9 +18,7 @@ On macOS, run `./scripts/test` from this folder. It runs the complete offline su
 
 Run `ruff check playground tests` and `ruff format --check playground tests` for lint and formatting. Test details are in [docs/testing-conventions.md](docs/testing-conventions.md).
 
-## Offline demonstration
-
-Run `python3 -m playground demo --records /absolute/private/scratch/records` with a private directory outside this repository. The demonstration uses synthetic inputs, fake approval and fake services. A passed demonstration means the P1 service checks passed; it does not pass a rung or judge a page.
+## Recovery
 
 Run `python3 -m playground recover --records /absolute/private/scratch/records` to finish abandoned records. The finalizer leaves active attempts alone. The runner documentation explains the record location reserved for later live use; P1 does not create that location.
 

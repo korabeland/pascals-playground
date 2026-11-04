@@ -26,7 +26,7 @@ tests/
   test_sandbox.py    real kernel confinement and owned-process cleanup
 ```
 
-Future checker tests and page fixtures will use `tests/checker/`, `tests/fixtures/known-good/` and `tests/fixtures/broken/`. P1 creates none of those pages or checkers. The fakes also power the offline demonstration, so they live in the runtime package rather than being duplicated under tests.
+Future checker tests and page fixtures will use `tests/checker/`, `tests/fixtures/known-good/` and `tests/fixtures/broken/`. P1 creates none of those pages or checkers. The fakes power the runner safety tests, so they live in the runtime package rather than being duplicated under tests.
 
 ## Naming
 

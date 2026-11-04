@@ -9,7 +9,7 @@ from datetime import timedelta
 
 import pytest
 
-from playground.contracts import Limits, Request, Tool
+from playground.contracts import Limits, Reply, Request, Tool
 
 
 def events(record, kind):
@@ -174,6 +174,83 @@ def test_request__deadline_precedes_later_priority_unknown__counts_failed_attemp
     assert record["outcome"]["status"] == "failed"
     assert record["outcome"]["kind"] == "request_timeout"
     assert record["outcome"]["counts_as_failure"] is True
+
+
+def test_priority__countdown_age__blocks_second_request_before_protected_boundary(rig):
+    record = rig(
+        actions=(Request("slow first request"), Request("must not start")),
+        modes=("slow", "instant"),
+        priority=((0, {"at": 0, "protected_in_seconds": 11}),),
+    )
+    assert record["outcome"]["kind"] == "protected_job"
+    assert record["outcome"]["status"] == "operational_abort"
+    assert len(events(record, "request")) == 1
+
+
+def test_priority__countdown_age_during_setup__blocks_admission(rig):
+    from playground.fakes import FakeTools
+
+    class DelayedSetupTools(FakeTools):
+        def setup(self):
+            self.clock.sleep(2)
+            return super().setup()
+
+    record = rig(
+        actions=(Request("must not start"),),
+        priority=((0, {"at": 0, "protected_in_seconds": 11}),),
+        tools_factory=lambda clock: DelayedSetupTools(clock),
+    )
+    assert record["outcome"]["kind"] == "protected_job"
+    assert record["outcome"]["status"] == "setup_failure"
+    assert not events(record, "request")
+
+
+def test_reply__late_owned_reply__is_logged_before_timeout(rig):
+    record = rig(
+        actions=(Request("late reply"),),
+        limits=Limits(request_seconds=1),
+        modes=("slow",),
+    )
+    assert record["outcome"]["kind"] == "request_timeout"
+    assert events(record, "reply") == [
+        {"request_id": "attempt-1:1", "text": "fake answer", "tokens": 3, "cut_off": False}
+    ]
+
+
+def test_reply__preempted_owned_reply__is_logged_before_priority_stop(rig):
+    record = rig(
+        actions=(Request("reply before preemption"),),
+        modes=("slow",),
+        priority=((1, {"captain_active": True}),),
+    )
+    assert record["outcome"]["kind"] == "captain_activity"
+    assert events(record, "reply")[0]["request_id"] == "attempt-1:1"
+
+
+def test_reply__duplicate_owned_reply__is_logged_without_changing_rejection(rig):
+    record = rig(
+        actions=(Request("first"), Request("second")),
+        modes=("instant", "duplicate"),
+    )
+    assert record["outcome"]["kind"] == "duplicate_or_foreign_reply"
+    assert [reply["request_id"] for reply in events(record, "reply")] == ["attempt-1:1", "attempt-1:1"]
+
+
+def test_reply__foreign_reply__is_rejected_without_persisting_content(rig):
+    from playground.fakes import FakeGateway
+
+    class ForeignReplyGateway(FakeGateway):
+        def poll(self, request_id):
+            return Reply("captain:1", "private foreign reply", 4)
+
+    record = rig(
+        actions=(Request("owned request"),),
+        gateway_factory=lambda clock, spec: ForeignReplyGateway(
+            clock, spec.profile_hash, spec.models
+        ),
+    )
+    assert record["outcome"]["kind"] == "duplicate_or_foreign_reply"
+    assert not events(record, "reply")
 
 
 @pytest.mark.parametrize(

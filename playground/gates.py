@@ -90,6 +90,7 @@ class Guard:
         ):
             self.lease.close("priority_unknown", mono)
             raise Stop("priority_unknown", "setup_failure")
+        effective_countdown = countdown - (mono - p.at) if countdown is not None else None
         reason = None
         if p.captain_active:
             reason = "captain_activity"
@@ -97,7 +98,7 @@ class Guard:
             reason = "lease_lost"
         elif p.eval_35b_active:
             reason = "35b_eval"
-        elif p.protected_active or (countdown is not None and countdown <= 10):
+        elif p.protected_active or (effective_countdown is not None and effective_countdown <= 10):
             reason = "protected_job"
         elif self.spec.mode == "day" and not (p.standup_finished and p.handback_recorded):
             reason = "morning_not_ready"

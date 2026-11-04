@@ -31,6 +31,7 @@ class Attempt:
         self.active_tool = False
         self.requests = self.tool_calls = 0
         self.seen = set()
+        self.issued_requests = set()
 
     def cancel(self):
         clock, gateway, tools = self.services.clock, self.services.gateway, self.services.tools
@@ -83,6 +84,7 @@ class Attempt:
             raise Stop("request_limit")
         self.records.reserve_request(spec, self.services.clock.now(), action.prompt)
         request_id = f"{spec.attempt_id}:{self.requests + 1}"
+        self.issued_requests.add(request_id)
         self.active_request = request_id
         self.requests += 1
         deadline = self.services.clock.monotonic() + spec.limits.request_seconds
@@ -104,11 +106,17 @@ class Attempt:
             ),
             lambda: service.cancel(request_id),
         )
-        reply = self.wait(lambda: service.poll(request_id), deadline, "request_timeout")
+
+        def poll():
+            reply = service.poll(request_id)
+            if reply is not None and reply.request_id in self.issued_requests:
+                self.emit("reply", vars(reply))
+            return reply
+
+        reply = self.wait(poll, deadline, "request_timeout")
         if reply.request_id != request_id or reply.request_id in self.seen:
             raise Stop("duplicate_or_foreign_reply")
         self.seen.add(reply.request_id)
-        self.emit("reply", vars(reply))
         if reply.cut_off:
             raise Stop("cut_off")
         if type(reply.tokens) is not int or reply.tokens < 0:

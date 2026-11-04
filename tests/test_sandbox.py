@@ -14,7 +14,7 @@ import sys
 import pytest
 
 from playground.contracts import Tool
-from playground.sandbox import FileTools, policy, runtime_executable
+from playground.sandbox import MAX_BYTES, FileTools, policy, runtime_executable
 
 pytestmark = pytest.mark.skipif(
     sys.platform != "darwin" or not shutil.which("sandbox-exec"),
@@ -80,6 +80,18 @@ def test_tools__file_roundtrip__works_under_real_sandbox(tmp_path):
     tools.begin(Tool("read", "nested/file.txt"))
     tools.process.wait(timeout=5)
     assert tools.poll() == {"content": "offline"}
+
+
+@pytest.mark.parametrize("content", ["a" * MAX_BYTES, "\x00" * MAX_BYTES])
+def test_tools__maximum_content_roundtrip__allows_json_overhead_under_real_sandbox(tmp_path, content):
+    tools = FileTools(tmp_path / "work")
+    assert tools.setup()
+    tools.begin(Tool("write", "full.txt", content))
+    tools.process.wait(timeout=5)
+    assert tools.poll() == {"written_bytes": MAX_BYTES}
+    tools.begin(Tool("read", "full.txt"))
+    tools.process.wait(timeout=5)
+    assert tools.poll() == {"content": content}
 
 
 @pytest.mark.parametrize("name", ["../outside", "/tmp/outside"])

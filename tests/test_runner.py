@@ -102,7 +102,6 @@ def test_limits__request_or_tool_boundary__stops_before_more_work(rig, actions, 
         ({"protected_in_seconds": 10}, "protected_job"),
         ({"protected_active": True}, "protected_job"),
         ({"lease_valid": False}, "lease_lost"),
-        ({"known": False}, "priority_unknown"),
         ({"eval_35b_active": True}, "35b_eval"),
     ],
 )
@@ -122,6 +121,33 @@ def test_priority__external_preemption__cancels_owned_work_within_two_seconds(ri
     assert cancel["target_met"] is True
     assert cancel["tool_ack"] if tool else cancel["request_id"] == "attempt-1:1"
     assert record["resources"]["tool_calls" if tool else "requests"] == 1
+
+
+@pytest.mark.parametrize("change", [{"known": False}, {"at": -6}])
+def test_priority__unknown_or_stale_during_run__records_setup_failure(rig, change):
+    record = rig(
+        actions=(Request("owned request"), Request("must never start")),
+        priority=((1, change),),
+        modes=("stall",),
+    )
+    assert record["outcome"]["status"] == "setup_failure"
+    assert record["outcome"]["kind"] == "priority_unknown"
+    assert record["outcome"]["counts_as_failure"] is False
+    assert len(events(record, "request")) == 1
+    assert events(record, "cancellation")[-1]["request_ack"] is True
+
+
+def test_request__deadline_precedes_later_priority_unknown__counts_failed_attempt(rig):
+    limits = Limits(request_seconds=2)
+    record = rig(
+        actions=(Request("deadline wins"),),
+        limits=limits,
+        priority=((2, {"known": False}),),
+        modes=("stall",),
+    )
+    assert record["outcome"]["status"] == "failed"
+    assert record["outcome"]["kind"] == "request_timeout"
+    assert record["outcome"]["counts_as_failure"] is True
 
 
 @pytest.mark.parametrize(

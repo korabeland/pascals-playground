@@ -17,6 +17,7 @@ from pathlib import Path
 from .contracts import Tool
 
 MAX_BYTES = 65536
+MAX_OUTPUT_BYTES = 6 * MAX_BYTES + 1024
 HELPER = r"""
 import json, pathlib, resource, sys
 resource.setrlimit(resource.RLIMIT_FSIZE, (1048576, 1048576))
@@ -167,9 +168,9 @@ class FileTools:
         if self.process.poll() is None:
             return None
         self.output.seek(0)
-        output = self.output.read(MAX_BYTES + 1)
+        output = self.output.read(MAX_OUTPUT_BYTES + 1)
         self.output.close()
-        if self.process.returncode or len(output) > MAX_BYTES:
+        if self.process.returncode or len(output) > MAX_OUTPUT_BYTES:
             raise RuntimeError("sandboxed tool failed: " + output[:512].decode(errors="replace"))
         return json.loads(output)
 

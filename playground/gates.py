@@ -80,7 +80,7 @@ class Guard:
 
         p = self.host.priority()
         if not math.isfinite(p.at) or not 0 <= mono - p.at <= 5 or not p.known:
-            raise Stop("priority_unknown", "setup_failure" if admission else "operational_abort")
+            raise Stop("priority_unknown", "setup_failure")
         reason = None
         if p.captain_active:
             reason = "captain_activity"

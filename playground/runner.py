@@ -64,14 +64,14 @@ class Attempt:
     def wait(self, poll, deadline, reason):
         clock = self.services.clock
         while True:
-            self.guard.check()
             if clock.monotonic() >= deadline:
                 raise Stop(reason)
+            self.guard.check()
             value = poll()
+            if clock.monotonic() >= deadline:
+                raise Stop(reason)
             # Check again after a reply; an instant reply never outruns priority.
             self.guard.check()
-            if clock.monotonic() >= deadline:
-                raise Stop(reason)
             if value is not None:
                 return value
             clock.sleep(SAMPLE_SECONDS)

@@ -1,0 +1,14 @@
+#!/bin/sh
+set -eu
+repo=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)
+if [ -n "${PLAYGROUND_PYTHON:-}" ]; then
+    interpreter=$PLAYGROUND_PYTHON
+elif [ -x "$repo/.venv/bin/python" ]; then
+    interpreter=$repo/.venv/bin/python
+elif [ -x /opt/homebrew/Caskroom/miniforge/base/bin/python3 ]; then
+    interpreter=/opt/homebrew/Caskroom/miniforge/base/bin/python3
+else
+    interpreter=python3
+fi
+"$interpreter" -c 'import shutil, sys; sys.exit(0 if sys.platform == "darwin" and shutil.which("sandbox-exec") == "/usr/bin/sandbox-exec" else "The full P1 safety suite requires macOS sandbox-exec; kernel confinement is unverified on this host.")'
+exec "$interpreter" -m pytest -q -o cache_dir="${TMPDIR:-/tmp}/playground-pytest-cache" "$repo/tests" "$@"

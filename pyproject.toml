@@ -1,0 +1,15 @@
+[project]
+name = "pascals-playground"
+version = "0.1.0"
+requires-python = ">=3.11"
+description = "Offline Playground runner and safety contracts"
+
+[dependency-groups]
+dev = ["pytest==9.0.2", "ruff==0.15.7"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+
+[tool.ruff]
+line-length = 110

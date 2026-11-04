@@ -1,0 +1,328 @@
+"""One attempt, with a separate process supervisor and durable finalization."""
+
+from __future__ import annotations
+
+import multiprocessing
+import os
+import signal
+import time
+from dataclasses import dataclass
+
+from .contracts import Checker, Clock, Gateway, Host, Request, Spec, Tool, Tools
+from .gates import CLEANUP_SECONDS, Guard, Lease, SAMPLE_SECONDS, Stop
+from .records import Records
+
+
+@dataclass
+class Services:
+    clock: Clock
+    host: Host
+    gateway: Gateway
+    tools: Tools
+    checker: Checker
+
+
+class Attempt:
+    def __init__(self, spec, records, services, emit):
+        self.spec, self.records, self.services, self.emit = spec, records, services, emit
+        self.lease = Lease()
+        self.guard = Guard(spec, services.clock, services.host, services.gateway, emit, self.lease)
+        self.active_request = None
+        self.active_tool = False
+        self.requests = self.tool_calls = 0
+        self.seen = set()
+
+    def cancel(self):
+        clock, gateway, tools = self.services.clock, self.services.gateway, self.services.tools
+        started = self.lease.signal_at if self.lease.signal_at is not None else clock.monotonic()
+        origin_known = self.lease.reason != "captain_activity" or self.lease.signal_at is not None
+        request_done = self.active_request is None
+        tool_done = not self.active_tool
+        while True:
+            if not request_done:
+                request_done = gateway.cancel(self.active_request)
+            if not tool_done:
+                tool_done = tools.cancel()
+            elapsed = clock.monotonic() - started
+            if request_done and tool_done or elapsed >= 2:
+                target_met = request_done and tool_done and elapsed <= 2 and origin_known
+                self.emit(
+                    "cancellation",
+                    {
+                        "request_id": self.active_request,
+                        "request_ack": request_done,
+                        "tool_ack": tool_done,
+                        "seconds": elapsed,
+                        "signal_at": self.lease.signal_at,
+                        "signal_time_known": origin_known,
+                        "target_met": target_met,
+                    },
+                )
+                return target_met
+            clock.sleep(min(SAMPLE_SECONDS, 2 - elapsed))
+
+    def wait(self, poll, deadline, reason):
+        clock = self.services.clock
+        while True:
+            self.guard.check()
+            if clock.monotonic() >= deadline:
+                raise Stop(reason)
+            value = poll()
+            # Check again after a reply; an instant reply never outruns priority.
+            self.guard.check()
+            if clock.monotonic() >= deadline:
+                raise Stop(reason)
+            if value is not None:
+                return value
+            clock.sleep(SAMPLE_SECONDS)
+
+    def request(self, action):
+        spec, service = self.spec, self.services.gateway
+        self.guard.check(request=True)
+        if self.requests >= spec.limits.requests:
+            raise Stop("request_limit")
+        self.records.reserve_request(spec, self.services.clock.now(), action.prompt)
+        request_id = f"{spec.attempt_id}:{self.requests + 1}"
+        self.active_request = request_id
+        self.requests += 1
+        deadline = self.services.clock.monotonic() + spec.limits.request_seconds
+        self.emit(
+            "request",
+            {
+                "id": request_id,
+                "prompt": action.prompt,
+                "cap": spec.limits.reply_tokens,
+                "deadline": deadline,
+            },
+        )
+        self.lease.admit(
+            lambda: service.begin(
+                request_id,
+                action.prompt,
+                spec.limits.reply_tokens,
+                deadline,
+            ),
+            lambda: service.cancel(request_id),
+        )
+        reply = self.wait(lambda: service.poll(request_id), deadline, "request_timeout")
+        if reply.request_id != request_id or reply.request_id in self.seen:
+            raise Stop("duplicate_or_foreign_reply")
+        self.seen.add(reply.request_id)
+        self.emit("reply", vars(reply))
+        if reply.cut_off:
+            raise Stop("cut_off")
+        if type(reply.tokens) is not int or reply.tokens < 0:
+            raise Stop("invalid_reply")
+        if reply.tokens > spec.limits.reply_tokens:
+            raise Stop("reply_limit")
+        self.active_request = None
+
+    def tool(self, action):
+        self.guard.check()
+        if self.tool_calls >= self.spec.limits.tool_calls:
+            raise Stop("tool_limit")
+        self.active_tool = True
+        self.tool_calls += 1
+        deadline = self.services.clock.monotonic() + self.spec.limits.tool_seconds
+        self.emit("tool", vars(action))
+
+        def start():
+            handle = self.services.tools.begin(action)
+            if handle:
+                self.emit("tool_started", handle)
+
+        self.lease.admit(start, self.services.tools.cancel)
+        result = self.wait(self.services.tools.poll, deadline, "tool_timeout")
+        self.emit("tool_result", result)
+        self.active_tool = False
+
+    def run(self, actions):
+        spec, services = self.spec, self.services
+        outcome, reason = "failed", "worker_crash"
+        try:
+            if getattr(services.gateway, "transport", None) != "fake":
+                raise Stop("p1_live_gateway_forbidden", "setup_failure")
+            self.guard.approval()
+            self.guard.check(admission=True)
+            try:
+                setup = services.tools.setup() and services.checker.setup()
+            except Exception as exc:
+                self.emit("error", {"type": type(exc).__name__, "message": str(exc)})
+                raise Stop("setup_failed", "setup_failure") from exc
+            self.emit(
+                "checker",
+                {
+                    "version": services.checker.version,
+                    "setup": "passed" if setup else "failed",
+                    "checks": {},
+                    "verdict": "not_run",
+                },
+            )
+            if not setup:
+                raise Stop("setup_failed", "setup_failure")
+            # Setup may take time or change host state; approval and admission
+            # are rechecked immediately before spending the one-run reservation.
+            self.guard.approval()
+            self.guard.check(admission=True)
+            self.records.reserve(spec, services.clock.now())
+            self.emit(
+                "network_policy",
+                {
+                    "inference": "in-process fake; no transport",
+                    "build": "file operations only; adapter policy evidence in tool_started; fakes do no host I/O",
+                    "research": "not provided in P1",
+                },
+            )
+            for action in actions:
+                if isinstance(action, Request):
+                    self.request(action)
+                elif isinstance(action, Tool):
+                    self.tool(action)
+                else:
+                    raise Stop("unknown_action", "setup_failure")
+            self.guard.check(request=True)
+            try:
+                checks = services.checker.check()
+            except Exception as exc:
+                self.emit("error", {"type": type(exc).__name__, "message": str(exc)})
+                raise Stop("checker_error", "setup_failure") from exc
+            self.guard.check()
+            if not checks or any(type(v) is not bool for v in checks.values()):
+                raise Stop("checker_invalid", "setup_failure")
+            passed = all(checks.values())
+            self.emit(
+                "checker",
+                {
+                    "version": services.checker.version,
+                    "setup": "passed",
+                    "checks": checks,
+                    "verdict": "passed" if passed else "failed",
+                },
+            )
+            outcome, reason = ("passed", "code_checks_passed") if passed else ("failed", "code_check_failed")
+        except Stop as stop:
+            outcome, reason = stop.outcome, stop.reason
+        except Exception as exc:
+            self.emit("error", {"type": type(exc).__name__, "message": str(exc)})
+            outcome, reason = "failed", "worker_error"
+        finally:
+            # Cleanup belongs inside the attempt deadline. Closing is sticky.
+            if outcome == "passed":
+                try:
+                    self.guard.check(request=True)
+                except Stop as stop:
+                    outcome, reason = stop.outcome, stop.reason
+            self.lease.reason = self.lease.reason or reason
+            if not self.cancel():
+                self.emit(
+                    "error",
+                    {"message": "cancellation target unproven; daytime live inference remains disabled"},
+                )
+            elapsed = services.clock.monotonic() - self.guard.started
+            self.emit("elapsed", elapsed)
+            if elapsed >= spec.limits.elapsed_seconds:
+                outcome, reason = "failed", "elapsed_limit"
+        return outcome, reason
+
+
+def _worker(connection, inherited_lock, inherited_parent, spec, records, services, actions):
+    # The worker must not retain the supervisor's recovery lock after a crash.
+    os.close(inherited_lock)
+    os.close(inherited_parent)
+    os.setsid()
+    connection.send(("ready", None))
+    connection.recv()  # Parent now owns this exact process group, before any work.
+    started = services.clock.monotonic()
+
+    def emit(kind, data):
+        connection.send(("event", (kind, data, services.clock.now(), services.clock.monotonic() - started)))
+        connection.recv()  # Durable commit precedes the associated service action.
+
+    try:
+        outcome, reason = Attempt(spec, records, services, emit).run(actions)
+        connection.send(("terminal", (outcome, reason, services.clock.now())))
+    finally:
+        connection.close()
+
+
+def _kill_owned_group(process, ready):
+    if ready:
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            # macOS can return EPERM for an exited, unreaped group leader.
+            # Fall back to the owned child handle, then reap and verify exit.
+            try:
+                process.kill()
+            except (ProcessLookupError, PermissionError):
+                pass
+    elif process.is_alive():
+        process.kill()
+    process.join(timeout=2)
+    if process.is_alive():
+        raise RuntimeError("owned worker did not exit after cancellation")
+
+
+def run_attempt(spec: Spec, actions, services: Services, records: Records):
+    """The calling process is the independent finalizer, never the model worker.
+
+    P1 ships only fake gateway/host/checker services. All child tools belong to
+    one owned group. A dead or blocked worker cannot prevent terminal closure.
+    """
+    spec.validate()
+    with records.claim(spec.attempt_id) as lock:
+        records.start(spec, services.clock.now())
+        ctx = multiprocessing.get_context("fork")
+        parent, child = ctx.Pipe()
+        process = ctx.Process(
+            target=_worker, args=(child, lock, parent.fileno(), spec, records, services, tuple(actions))
+        )
+        ready = False
+        result = None
+        # The supervisor uses OS time only as a backstop against a broken service
+        # that violates the nonblocking protocol. Business time is injected.
+        supervisor_started = time.monotonic()
+        deadline = supervisor_started + spec.limits.elapsed_seconds - CLEANUP_SECONDS
+        try:
+            process.start()
+            child.close()
+            while time.monotonic() < deadline:
+                if parent.poll(0.05):
+                    try:
+                        kind, data = parent.recv()
+                    except EOFError:
+                        break
+                    if kind == "ready":
+                        ready = True
+                        parent.send("continue")
+                    elif kind == "event":
+                        records.event(spec.attempt_id, *data)
+                        parent.send("durable")
+                    elif kind == "terminal":
+                        result = data
+                        break
+                elif not process.is_alive():
+                    break
+            if result is None:
+                if time.monotonic() >= deadline:
+                    records.event(
+                        spec.attempt_id,
+                        "supervisor_backstop",
+                        {"seconds": time.monotonic() - supervisor_started},
+                    )
+                result = (
+                    "failed",
+                    "elapsed_limit" if time.monotonic() >= deadline else "worker_crash",
+                    services.clock.now(),
+                )
+        finally:
+            try:
+                if process.pid is not None:
+                    _kill_owned_group(process, ready)
+            finally:
+                parent.close()
+                child.close()
+                if result is None:
+                    result = ("failed", "supervisor_interrupted", services.clock.now())
+                record = records.finish(spec.attempt_id, result[2], result[0], result[1])
+        return record

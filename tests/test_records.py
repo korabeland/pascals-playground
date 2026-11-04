@@ -1,0 +1,128 @@
+import multiprocessing
+import os
+import sqlite3
+from dataclasses import replace
+from datetime import timedelta
+
+import pytest
+
+from playground.contracts import Approval, Limits, Spec
+from playground.records import Records
+from playground.gates import Stop
+
+
+def spec(now, name="abandoned"):
+    return Spec(
+        name,
+        "night",
+        1,
+        "synthetic",
+        "brief",
+        "fake",
+        "config",
+        (("fake", "sha"),),
+        now,
+        now + timedelta(hours=3),
+        Limits(),
+        admission_reference="fake-night",
+    )
+
+
+def leave_incomplete(store, now):
+    with store.claim("abandoned"):
+        store.start(spec(now), now)
+        store.event("abandoned", "request", {"id": "abandoned:1", "prompt": "synthetic"})
+        os._exit(23)
+
+
+def recover_in_process(store, now):
+    store.recover(now)
+
+
+def test_finalizer__owner_killed_after_start__independent_process_closes(rig):
+    ctx = multiprocessing.get_context("fork")
+    worker = ctx.Process(target=leave_incomplete, args=(rig.store, rig.now))
+    worker.start()
+    worker.join(timeout=5)
+    assert worker.exitcode == 23
+    finalizer = ctx.Process(target=recover_in_process, args=(rig.store, rig.now + timedelta(seconds=1)))
+    finalizer.start()
+    finalizer.join(timeout=5)
+    assert finalizer.exitcode == 0
+    record = rig.store.read("abandoned")
+    assert record["outcome"]["kind"] == "incomplete_run"
+    assert record["written_grade"]
+    assert record["resources"]["requests"] == 1
+    assert rig.store.recover(rig.now) == []
+
+
+def test_finalizer__live_supervisor__does_not_close_active_record(rig):
+    with rig.store.claim("abandoned"):
+        rig.store.start(spec(rig.now), rig.now)
+        assert rig.store.recover(rig.now) == []
+        assert rig.store.read("abandoned")["outcome"] is None
+    assert len(rig.store.recover(rig.now)) == 1
+
+
+def test_record__closed__cannot_change_start_terminal_or_log(rig):
+    result = rig()
+    assert rig.store.finish("attempt-1", rig.now, "failed", "rewrite") == result
+    with pytest.raises(sqlite3.IntegrityError, match="immutable"):
+        rig.store.event("attempt-1", "reply", {"text": "late"})
+    with rig.store.connect() as db:
+        with pytest.raises(sqlite3.IntegrityError):
+            db.execute("UPDATE attempts SET start='{}' WHERE id='attempt-1'")
+        with pytest.raises(sqlite3.IntegrityError):
+            db.execute("UPDATE attempts SET terminal='{}' WHERE id='attempt-1'")
+        with pytest.raises(sqlite3.IntegrityError):
+            db.execute("DELETE FROM events WHERE id='attempt-1'")
+    rig.store.correct("attempt-1", {"reason": "separate correction, never changes original"})
+    assert rig.store.read("attempt-1") == result
+
+
+def test_record__inside_repository_or_symlink__refuses_private_content(tmp_path):
+    repository = tmp_path / "repo"
+    repository.mkdir()
+    with pytest.raises(ValueError, match="outside"):
+        Records(repository / "records", repository)
+    link = tmp_path / "link"
+    link.symlink_to(repository)
+    with pytest.raises(ValueError, match="outside"):
+        Records(link / "records", repository)
+
+
+def test_approval__restart_with_same_reference__requires_fresh_approval(rig):
+    first = spec(rig.now, "first")
+    first = replace(first, mode="day", approval=Approval("one-approval", rig.now, "captain", "binding"))
+    rig.store.start(first, rig.now)
+    rig.store.reserve(first, rig.now)
+    with pytest.raises(Stop, match="approval_used"):
+        rig.store.reserve(replace(first, attempt_id="restart"), rig.now)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"brief": "changed"},
+        {"profile_hash": "changed"},
+        {"models": (("fake", "changed"),)},
+        {"limits": Limits(requests=1)},
+        {"window_end": None},
+        {"shelf_manifest": (("lib", "changed"),)},
+        {"skill_hashes": (("skill", "changed"),)},
+    ],
+)
+def test_approval_binding__covered_input_changes__old_approval_cannot_match(rig, change):
+    original = spec(rig.now)
+    if "window_end" in change:
+        change["window_end"] = original.window_end + timedelta(seconds=1)
+    assert replace(original, **change).binding() != original.binding()
+
+
+def test_records__public_existing_directory__refuses_without_changing_permissions(tmp_path):
+    public = tmp_path / "public"
+    public.mkdir(mode=0o755)
+    before = public.stat().st_mode
+    with pytest.raises(ValueError, match="private"):
+        Records(public, tmp_path / "repo")
+    assert public.stat().st_mode == before

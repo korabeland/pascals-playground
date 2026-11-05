@@ -246,9 +246,7 @@ def test_reply__foreign_reply__is_rejected_without_persisting_content(rig):
 
     record = rig(
         actions=(Request("owned request"),),
-        gateway_factory=lambda clock, spec: ForeignReplyGateway(
-            clock, spec.profile_hash, spec.models
-        ),
+        gateway_factory=lambda clock, spec: ForeignReplyGateway(clock, spec.profile_hash, spec.models),
     )
     assert record["outcome"]["kind"] == "duplicate_or_foreign_reply"
     assert not events(record, "reply")
@@ -655,9 +653,7 @@ def test_swap__delayed_growth__uses_later_endpoint_cause(rig, measurements, expe
 
     record = rig(
         actions=(Request("wait for attributed delayed swap measurement"),),
-        host_factory=lambda clock, memory, priority: AttributedDelayedSwapHost(
-            clock, memory, priority
-        ),
+        host_factory=lambda clock, memory, priority: AttributedDelayedSwapHost(clock, memory, priority),
         modes=("stall",),
     )
     assert record["outcome"]["kind"] == "swap_growth"
@@ -675,9 +671,7 @@ def test_swap__delayed_growth__uses_later_endpoint_cause(rig, measurements, expe
         ((0.5, 0.5, 0), "self", "passed"),
     ],
 )
-def test_swap__same_timestamp__uses_observation_order(
-    rig, swap_values, cause, expected_status
-):
+def test_swap__same_timestamp__uses_observation_order(rig, swap_values, cause, expected_status):
     from playground.fakes import FakeHost
 
     class TiedTimestampHost(FakeHost):

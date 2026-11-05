@@ -162,7 +162,8 @@ class Gateway(Protocol):
     """All methods must be nonblocking. cancel addresses one owned request only.
 
     The supervisor supplies a process-kill backstop for a broken implementation.
-    A transport implementation, including verified upstream cancellation, is P2.
+    The only transport beyond the in-process fake is the frozen Pascal mock
+    adapter. Its cancellation requires both local completion and upstream release.
     """
 
     transport: str

@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "files": {
+    "config.yaml": "2bce7e3812f5b932392eca0762202399a9a8094c911ca25db3297a8ab880f126",
+    "SOUL.md": "5d2fbf6d58753cf7bb9e2c46ecf22aa36eb3a37b25a3022e4adc5dd500ff8580",
+    "skills/playground-safety/SKILL.md": "c4170cb1f4dfe57bd369e2600ed489d57f2273f9e9e6ed16756c2b5ce6410eb1"
+  },
+  "skills": [
+    {
+      "name": "playground-safety",
+      "path": "skills/playground-safety/SKILL.md",
+      "sha256": "c4170cb1f4dfe57bd369e2600ed489d57f2273f9e9e6ed16756c2b5ce6410eb1"
+    }
+  ]
+}

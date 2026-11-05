@@ -1,0 +1,18 @@
+{
+  "repository": "https://github.com/korabeland/pascal-setup",
+  "revision": "ba3fe6936f6054d44403b6fa187fa73180b1b00d",
+  "files": {
+    "integrations/playground/__init__.py": "7b2eb61665f30031a3467419125d81bbe6082986262ad9e2523bba27b09ce41f",
+    "integrations/playground/activity.py": "b87d73d07ac540761118782fba89d09abaf92b7325bfd5a810237cbfae8141a1",
+    "integrations/playground/gateway.py": "d0c46ef7aad9d9d00956805b2fc0bf125f5b713ac65e428e618d83edc71b5667",
+    "integrations/playground/integration.py": "5ced7d706b1cbad65eacb0267c84c8ff6a3cb83787a79e0f8d9508dad50438ec",
+    "integrations/playground/profile.py": "d720a9544bbcac850ebc224daa63d92596a16c60aef6470615d3051dda0aeaee",
+    "profiles/playground/SOUL.md": "5d2fbf6d58753cf7bb9e2c46ecf22aa36eb3a37b25a3022e4adc5dd500ff8580",
+    "profiles/playground/config.yaml": "2bce7e3812f5b932392eca0762202399a9a8094c911ca25db3297a8ab880f126",
+    "profiles/playground/frozen.json": "f8c485d4c97c05c1951e1c39c77d86f0371a07ba9e4064c5aba6e1f1355cae98",
+    "profiles/playground/skills/playground-safety/SKILL.md": "c4170cb1f4dfe57bd369e2600ed489d57f2273f9e9e6ed16756c2b5ce6410eb1"
+  },
+  "local_patches": {
+    "integrations/playground/activity.py": "Removed the process-shared lock because a process exit could leave it permanently acquired."
+  }
+}

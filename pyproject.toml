@@ -13,3 +13,4 @@ pythonpath = ["."]
 
 [tool.ruff]
 line-length = 110
+extend-exclude = ["playground/pascal"] # Byte-identical, pinned upstream snapshot.

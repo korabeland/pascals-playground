@@ -5,12 +5,14 @@ from __future__ import annotations
 import multiprocessing
 import os
 import signal
+import threading
 import time
 from dataclasses import dataclass
 
 from .contracts import Checker, Clock, Gateway, Host, Request, Spec, Tool, Tools
 from .gates import CLEANUP_SECONDS, Guard, Lease, SAMPLE_SECONDS, Stop
 from .records import Records
+from .transport import OwnedControl, policy
 
 
 @dataclass
@@ -20,6 +22,12 @@ class Services:
     gateway: Gateway
     tools: Tools
     checker: Checker
+    activity_monitor: object = None
+
+    @classmethod
+    def staged_pascal(cls, clock, integration, tools, checker):
+        """Bind one staged Pascal gateway to its shared host and parent monitor."""
+        return cls(clock, integration.host, integration.gateway, tools, checker, integration.monitor)
 
 
 class Attempt:
@@ -148,8 +156,7 @@ class Attempt:
         spec, services = self.spec, self.services
         outcome, reason = "failed", "worker_crash"
         try:
-            if getattr(services.gateway, "transport", None) != "fake":
-                raise Stop("p1_live_gateway_forbidden", "setup_failure")
+            policy(services)
             self.guard.approval()
             self.guard.check(admission=True)
             try:
@@ -176,7 +183,7 @@ class Attempt:
             self.emit(
                 "network_policy",
                 {
-                    "inference": "in-process fake; no transport",
+                    **policy(services),
                     "build": "file operations only; adapter policy evidence in tool_started; fakes do no host I/O",
                     "research": "not provided in P1",
                 },
@@ -221,6 +228,15 @@ class Attempt:
                 except Stop as stop:
                     outcome, reason = stop.outcome, stop.reason
             self.lease.reason = self.lease.reason or reason
+            if services.activity_monitor is not None:
+                self.emit(
+                    "cleanup_started",
+                    {
+                        "at": self.lease.signal_at
+                        if self.lease.signal_at is not None
+                        else services.clock.monotonic()
+                    },
+                )
             if not self.cancel():
                 self.emit(
                     "error",
@@ -233,7 +249,7 @@ class Attempt:
         return outcome, reason
 
 
-def _worker(connection, inherited_lock, inherited_parent, spec, records, services, actions):
+def _worker(connection, inherited_lock, inherited_parent, supervisor_pid, spec, records, services, actions):
     # The worker must not retain the supervisor's recovery lock after a crash.
     os.close(inherited_lock)
     os.close(inherited_parent)
@@ -241,6 +257,19 @@ def _worker(connection, inherited_lock, inherited_parent, spec, records, service
     connection.send(("ready", None))
     connection.recv()  # Parent now owns this exact process group, before any work.
     started = services.clock.monotonic()
+    orphan_stop = threading.Event()
+
+    def watch_supervisor():
+        while not orphan_stop.wait(0.05):
+            if os.getppid() != supervisor_pid:
+                try:
+                    os.killpg(os.getpid(), signal.SIGKILL)
+                except ProcessLookupError:
+                    os.kill(os.getpid(), signal.SIGKILL)
+                return
+
+    if services.activity_monitor is not None:
+        threading.Thread(target=watch_supervisor, daemon=True).start()
 
     def emit(kind, data):
         connection.send(("event", (kind, data, services.clock.now(), services.clock.monotonic() - started)))
@@ -250,6 +279,12 @@ def _worker(connection, inherited_lock, inherited_parent, spec, records, service
         outcome, reason = Attempt(spec, records, services, emit).run(actions)
         connection.send(("terminal", (outcome, reason, services.clock.now())))
     finally:
+        if services.activity_monitor is not None and os.getppid() != supervisor_pid:
+            try:
+                os.killpg(os.getpid(), signal.SIGKILL)
+            except ProcessLookupError:
+                os.kill(os.getpid(), signal.SIGKILL)
+        orphan_stop.set()
         connection.close()
 
 
@@ -274,16 +309,25 @@ def _kill_owned_group(process, ready):
 def run_attempt(spec: Spec, actions, services: Services, records: Records):
     """The calling process is the independent finalizer, never the model worker.
 
-    P1 ships only fake gateway/host/checker services. All child tools belong to
-    one owned group. A dead or blocked worker cannot prevent terminal closure.
+    Only the in-process fake and frozen staged Pascal adapter are admitted.
+    All child tools belong to one owned group. A dead or blocked worker cannot
+    prevent terminal closure. Staged upstream release is owned by the parent.
     """
     spec.validate()
     with records.claim(spec.attempt_id) as lock:
         records.start(spec, services.clock.now())
+        try:
+            transport_policy = policy(services)
+        except Stop as stop:
+            return records.finish(spec.attempt_id, services.clock.now(), stop.outcome, stop.reason)
+        records.event(spec.attempt_id, "network_policy", transport_policy)
+        staged = transport_policy["mode"] == "staged-pascal-mock-only"
+        control = None
         ctx = multiprocessing.get_context("fork")
         parent, child = ctx.Pipe()
         process = ctx.Process(
-            target=_worker, args=(child, lock, parent.fileno(), spec, records, services, tuple(actions))
+            target=_worker,
+            args=(child, lock, parent.fileno(), os.getpid(), spec, records, services, tuple(actions)),
         )
         ready = False
         result = None
@@ -291,10 +335,30 @@ def run_attempt(spec: Spec, actions, services: Services, records: Records):
         # that violates the nonblocking protocol. Business time is injected.
         supervisor_started = time.monotonic()
         deadline = supervisor_started + spec.limits.elapsed_seconds - CLEANUP_SECONDS
+        cancel_started = None
+        signal_known = True
         try:
+            if staged:
+                # Construct before fork, start the monitor only after fork.
+                # No monitor thread or network client lock is inherited live.
+                control = OwnedControl(services.gateway)
             process.start()
             child.close()
+            if staged:
+                services.activity_monitor.start()
             while time.monotonic() < deadline:
+                if staged:
+                    known, closed, at = services.gateway.activity.state()
+                    if not known or closed:
+                        signal_known = known and at >= 0
+                        cancel_started = at if signal_known else time.monotonic()
+                        control.cancel()
+                        result = (
+                            "operational_abort" if known else "setup_failure",
+                            "captain_activity" if known else "priority_unknown",
+                            services.clock.now(),
+                        )
+                        break
                 if parent.poll(0.05):
                     try:
                         kind, data = parent.recv()
@@ -302,9 +366,19 @@ def run_attempt(spec: Spec, actions, services: Services, records: Records):
                         break
                     if kind == "ready":
                         ready = True
+                        records.event(spec.attempt_id, "worker", {"pid": process.pid})
                         parent.send("continue")
                     elif kind == "event":
-                        records.event(spec.attempt_id, *data)
+                        try:
+                            records.event(spec.attempt_id, *data)
+                        except Stop as stop:
+                            result = (stop.outcome, stop.reason, services.clock.now())
+                            break
+                        if staged and data[0] == "request":
+                            control.register(data[1]["id"])
+                        if staged and data[0] == "cleanup_started":
+                            cancel_started = data[1]["at"]
+                            control.cancel()
                         parent.send("durable")
                     elif kind == "terminal":
                         result = data
@@ -324,13 +398,32 @@ def run_attempt(spec: Spec, actions, services: Services, records: Records):
                     services.clock.now(),
                 )
         finally:
+            if cancel_started is None:
+                cancel_started = time.monotonic()
+            local_complete = False
             try:
                 if process.pid is not None:
                     _kill_owned_group(process, ready)
+                local_complete = True
             finally:
                 parent.close()
                 child.close()
                 if result is None:
                     result = ("failed", "supervisor_interrupted", services.clock.now())
+                if staged:
+                    try:
+                        if control is not None:
+                            cleanup = control.finish(
+                                local_complete=local_complete,
+                                started=cancel_started if cancel_started is not None else time.monotonic(),
+                                signal_known=signal_known,
+                            )
+                            records.event(spec.attempt_id, "transport_cleanup", cleanup)
+                            if not (cleanup["local_complete"] and cleanup["upstream_released"]):
+                                result = ("failed", "upstream_release_unproven", services.clock.now())
+                    finally:
+                        services.activity_monitor.close()
+                    records.event(spec.attempt_id, "elapsed", time.monotonic() - supervisor_started)
+                    result = (result[0], result[1], services.clock.now())
                 record = records.finish(spec.attempt_id, result[2], result[0], result[1])
         return record

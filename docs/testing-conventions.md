@@ -1,29 +1,36 @@
 # Test conventions
 
-These conventions apply to later phases. No test code exists yet, and the runner, language and exact test command are chosen in P1, which is not approved. This file fixes the shape those choices must meet. It follows the acceptance contracts in `docs/brainstorms/2026-11-03-pascals-playground-p0-amendment.md`.
+P1 uses Python 3.11 or later, with standard-library runtime code and pytest for tests. The complete test command is `./scripts/test`. These conventions follow the acceptance contracts in `docs/brainstorms/2026-11-03-pascals-playground-p0-amendment.md`.
 
 ## Rules
 
 - One command runs the whole suite. It exits with a non-zero code on any failure.
-- Tests never use a real model, the real network, the real clock, real Nightshift or Ollama, or Korab's real Hermes state. They use fakes.
+- Policy tests never use a real model, the real network, the real clock, real Nightshift or Ollama, or Korab's real Hermes state. They use fakes. Kernel and process lifecycle tests necessarily execute real local processes, with bounded OS waits. Their business deadlines and admission readings remain fake. Network denial probes use an unserved loopback address and require an access-denied error, rather than connection refusal; no peer or outside network is used.
 - Tests never read Pascal's personal conversations, memories or vault content, and fixtures never contain them.
 - A test for a named risk must fail if that risk is real. A passing test on an unrelated thing is not coverage. Each safeguard test says which broken behavior it would catch.
 
 ## Layout
 
 ```
+playground/
+  contracts.py       immutable inputs and service interfaces
+  gates.py           admission, limits and sticky request lease
+  records.py         private durable records and recovery
+  runner.py          worker process and separate supervisor
+  sandbox.py         confined file tools
+  fakes.py           fake clock, gateway, checker, tools and host signals
 tests/
-  unit/              one file per module
-  checker/           checker tests that load fixture pages
-  fixtures/
-    known-good/      pages that must pass
-    broken/          pages that must fail, one defect each
-  fakes/             fake clock, fake model service, fake Nightshift, fake memory readings
+  conftest.py        shared offline attempt setup
+  test_runner.py     policy and public runner behavior
+  test_records.py    durability, crash recovery and immutability
+  test_sandbox.py    real kernel confinement and owned-process cleanup
 ```
+
+Future checker tests and page fixtures will use `tests/checker/`, `tests/fixtures/known-good/` and `tests/fixtures/broken/`. P1 creates none of those pages or checkers. The fakes power the runner safety tests, so they live in the runtime package rather than being duplicated under tests.
 
 ## Naming
 
-- Test files: `<module>.test.<ext>`.
+- Python test files: `test_<module>.py`.
 - Test names: `<thing>__<situation>__<expected result>`, for example `checker__blank_canvas__fails_with_blank_canvas`.
 - Fixture names: `known-good/rung<N>-<what>` and `broken/rung<N>-<defect>`. A broken fixture holds one defect only, and its name is the defect.
 
@@ -61,3 +68,5 @@ Each rung also gets one broken page per named condition in its acceptance contra
 
 - The suite needs no network access and no installed models. If a real browser is needed for checker tests, the suite proves it works on a known-good page first and reports a broken browser as a setup failure, not a test pass.
 - Long suites run in the background. Fix the test command in the repository README when P1 chooses it.
+- The full safety suite requires macOS with `/usr/bin/sandbox-exec`. The command fails on other hosts instead of claiming kernel confinement passed. CI uses macOS and runs the same command. Dependencies may be installed during CI setup; the test run itself needs no external access.
+- Run `ruff check playground tests` and `ruff format --check playground tests` before handoff. `pytest==9.0.2` and `ruff==0.15.7` are development dependencies; the runner has no third-party dependencies.

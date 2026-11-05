@@ -67,7 +67,7 @@ EVAL_COLUMNS = (
 
 
 def eval_row(record):
-    report = record["report"]
+    report = record.get("report") or summary(record)
     model = record["model_and_profile"]["models"][0]
     return {
         "run_id": report["attempt_id"],

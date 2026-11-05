@@ -12,9 +12,9 @@ memory. Neither function writes a job file or executes the command. Tests use
 There is no production launch command or submission switch in P4.
 
 A captain approval binds the rung, brief, model digests, profile, limits and other
-work inputs through `rung_binding(spec)`. It excludes the nightly window so that
-an unchanged approved rung can be attempted on a later night without another
-per-run approval. Changed work inputs invalidate the approval. The runner's
+work inputs through `rung_binding(spec)`. It excludes retry feedback and the
+nightly window, so an unchanged approved rung can be retried on a later night
+without another per-run approval. Changed work inputs invalidate the approval. The runner's
 private transactional reservation permits one attempt per Eastern night,
 including rung zero and failed or interrupted attempts. Setup failures before
 reservation do not consume an attempt. A Nightshift retry cannot bypass that
@@ -44,10 +44,11 @@ repair the handback or compete with the independent sunrise.
 
 ## Reports and optional comparisons
 
-Every terminal record now contains a structured `report`, including recovered
-abandoned attempts. It records the outcome, written grade, checker, resources,
-approval, model identity and start/end times in the existing private database.
-The report shares the record's immutable closure.
+Newly closed records contain a structured `report`, including recovered
+abandoned attempts. Exports derive the same summary from older terminal snapshots
+that predate this field, without changing those immutable records. The report
+records the outcome, written grade, checker, resources, approval, model identity
+and start/end times in the existing private database.
 
 `export_evals(records, attempt_id)` is an explicit optional export. It writes only
 `playground-evals.csv` under that private records root. The wide columns follow

@@ -31,6 +31,22 @@ def test_evals__opt_in_export__isolated_and_idempotent(rig, tmp_path):
     assert original.read_text() == "original results\n"
 
 
+def test_evals__legacy_terminal_snapshot__derives_summary_without_rewriting(rig):
+    rig()
+    original_read = rig.store.read
+
+    class LegacyRecords:
+        root = rig.store.root
+
+        def read(self, attempt_id):
+            record = original_read(attempt_id)
+            del record["report"]
+            return record
+
+    export_evals(LegacyRecords(), "attempt-1")
+    assert "report" in original_read("attempt-1")
+
+
 @pytest.mark.parametrize("link", ["symbolic", "hard"])
 def test_evals__destination_links_to_original__refuses_without_writing(rig, tmp_path, link):
     original = tmp_path / "original-evals.jsonl"

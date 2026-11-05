@@ -35,8 +35,6 @@ class ScheduleState:
     known: bool = False
     captain_pending: bool = False
     captain_active: bool = False
-    protected_active: bool = False
-    protected_in_seconds: float | None = None
     dawn_ok: bool = False
     phase: str = "UNKNOWN"
     jobs: tuple[ProtectedJob, ...] = ()
@@ -46,9 +44,14 @@ OWNERS = frozenset({"hermes", "perian", "launchd", "nightshift"})
 
 
 def rung_binding(spec):
-    """Approve fixed work inputs once, independently of each night's window."""
+    """Approve fixed work inputs once, independently of retry feedback and window."""
     anchor = datetime(2000, 1, 1, tzinfo=timezone.utc)
-    return replace(spec, window_start=anchor, window_end=anchor + timedelta(hours=8)).binding()
+    return replace(
+        spec,
+        window_start=anchor,
+        window_end=anchor + timedelta(hours=8),
+        previous_errors=(),
+    ).binding()
 
 
 def job_toml(data):
@@ -154,11 +157,6 @@ class Tenant:
                     raise Stop("schedule_unknown", "setup_failure")
                 if job.active or (countdown is not None and countdown - age <= 10):
                     raise Stop("protected_job", "operational_abort")
-            remaining = state.protected_in_seconds
-            if remaining is not None and not math.isfinite(remaining):
-                raise Stop("schedule_unknown", "setup_failure")
-            if state.protected_active or (remaining is not None and remaining - age <= 10):
-                raise Stop("protected_job", "operational_abort")
             job = {"peak_gb": self.peak_gib, "duration_cap_min": self.spec.limits.elapsed_seconds / 60}
             inputs = self.rules.gather(job, self.deadline)
             values = (inputs.aux_resident_gb, inputs.resident_total_gb, inputs.total_gb, inputs.headroom_gb)

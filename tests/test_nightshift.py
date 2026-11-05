@@ -29,7 +29,7 @@ def test_tenant__live_aux_changes_ceiling__uses_reserved_floor(tenant_rig, aux, 
         {"at": -6},
         {"dawn_ok": False},
         {"phase": "DAY"},
-        {"protected_in_seconds": float("nan")},
+        {"jobs": (ProtectedJob("launchd", "invalid-countdown", starts_in_seconds=float("nan")),)},
     ],
 )
 def test_tenant__unsafe_snapshot__no_job_or_request(tenant_rig, changes):
@@ -158,9 +158,18 @@ def test_tenant__rung_approval_reused_next_night__changed_inputs_refused(tenant_
     later, clock, _ = tenant_rig(at=datetime(2026, 11, 6, 22, tzinfo=EASTERN))
     reused = replace(later.spec, approval=first.spec.approval)
     Tenant(clock, later.host, later.rules, later.schedule, reused, peak_gib=2).prepare(["/usr/bin/false"])
-    for change in ({"brief": "unapproved"}, {"rung": 2}, {"models": (("other", "digest"),)}):
+    for change in (
+        {"brief": "unapproved"},
+        {"rung": 2},
+        {"profile": "other-profile"},
+        {"profile_hash": "other-profile-hash"},
+        {"models": (("fake-local", "other-digest"),)},
+        {"limits": replace(reused.limits, requests=reused.limits.requests + 1)},
+    ):
         with pytest.raises(ValueError, match="captain-approved"):
             Tenant(clock, later.host, later.rules, later.schedule, replace(reused, **change), peak_gib=2)
+    feedback_retry = replace(reused, previous_errors=("correct the parser boundary",))
+    Tenant(clock, later.host, later.rules, later.schedule, feedback_retry, peak_gib=2).prepare(["/usr/bin/false"])
     assert reused.window_start == first.spec.window_start + timedelta(days=1)
 
 

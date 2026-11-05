@@ -369,7 +369,11 @@ def run_attempt(spec: Spec, actions, services: Services, records: Records):
                         records.event(spec.attempt_id, "worker", {"pid": process.pid})
                         parent.send("continue")
                     elif kind == "event":
-                        records.event(spec.attempt_id, *data)
+                        try:
+                            records.event(spec.attempt_id, *data)
+                        except Stop as stop:
+                            result = (stop.outcome, stop.reason, services.clock.now())
+                            break
                         if staged and data[0] == "request":
                             control.register(data[1]["id"])
                         if staged and data[0] == "cleanup_started":

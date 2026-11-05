@@ -369,6 +369,85 @@ def test_pascal__supervisor_lost__recovery_finalizes_without_inventing_release(s
     assert store.recover(services.clock.now()) == []
 
 
+def test_pascal__request_intent_commit__fences_dispatch_race(staged):
+    spec, services, store, integration, peer = staged
+    earlier = replace(spec, attempt_id="earlier")
+    later = replace(spec, attempt_id="later")
+    store.start(earlier, services.clock.now())
+    store.start(later, services.clock.now())
+    store.event(earlier.attempt_id, "network_policy", {"mode": "staged-pascal-mock-only"})
+    store.event(later.attempt_id, "network_policy", {"mode": "staged-pascal-mock-only"})
+    store.reserve_request(later, services.clock.now(), "later request")
+    store.event(earlier.attempt_id, "request", {"id": "earlier:1"})
+    with pytest.raises(Stop, match="upstream_release_unproven"):
+        store.event(later.attempt_id, "request", {"id": "later:1"})
+
+
+def test_pascal__recovery__honors_durable_cleanup_receipt(staged):
+    spec, services, store, integration, peer = staged
+    store.start(spec, services.clock.now())
+    store.event(spec.attempt_id, "network_policy", {"mode": "staged-pascal-mock-only"})
+    store.event(spec.attempt_id, "request", {"id": "pascal-attempt:1"})
+    store.event(
+        spec.attempt_id,
+        "transport_cleanup",
+        {"local_complete": True, "upstream_released": True},
+    )
+    recovered = store.recover(services.clock.now())
+    assert len(recovered) == 1
+    assert recovered[0]["outcome"]["kind"] == "incomplete_run"
+    retry = replace(spec, attempt_id="after-recovery")
+    store.reserve(retry, services.clock.now())
+    store.reserve_request(retry, services.clock.now(), "fresh")
+
+
+def test_pascal__supervisor_lost__kills_blocked_tool_before_ack(staged, tmp_path):
+    spec, services, store, integration, peer = staged
+    services.tools = FileTools(tmp_path / "orphaned-tools")
+    os.mkfifo(services.tools.workspace / "blocked")
+    unrelated = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(10)"])
+    ctx = multiprocessing.get_context("fork")
+    recorded = ctx.Event()
+    hold_supervisor = ctx.Event()
+
+    def abandon():
+        original_event = store.event
+
+        def pause_after_record(attempt_id, kind, data, now=None, elapsed=None):
+            original_event(attempt_id, kind, data, now, elapsed)
+            if kind == "tool_started":
+                recorded.set()
+                hold_supervisor.wait(10)
+
+        store.event = pause_after_record
+        run_attempt(spec, (Tool("read", "blocked"),), services, store)
+
+    owner = ctx.Process(target=abandon)
+    owner.start()
+    try:
+        assert recorded.wait(5)
+        pid = events(store.read(spec.attempt_id), "tool_started")[-1]["owned_pid"]
+        owner.kill()
+        owner.join(2)
+        assert owner.exitcode == -signal.SIGKILL
+        until = time.monotonic() + 2
+        while time.monotonic() < until:
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                break
+            time.sleep(0.02)
+        else:
+            pytest.fail("owned confined tool survived supervisor loss")
+        assert unrelated.poll() is None
+    finally:
+        if owner.is_alive():
+            owner.kill()
+            owner.join(2)
+        unrelated.kill()
+        unrelated.wait(timeout=2)
+
+
 def test_pascal__blocked_confined_tool__activity_kills_only_owned_work(staged, tmp_path):
     spec, services, store, integration, peer = staged
     services.tools = FileTools(tmp_path / "tools")

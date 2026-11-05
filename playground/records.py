@@ -162,7 +162,10 @@ class Records:
             failures = 0
             for (value,) in db.execute("SELECT terminal FROM attempts WHERE terminal IS NOT NULL"):
                 record = json.loads(value)
-                if record["outcome"]["kind"] == "upstream_release_unproven":
+                if (
+                    record["outcome"]["kind"] == "upstream_release_unproven"
+                    and not self._has_release_receipt(record["log"])
+                ):
                     raise Stop("upstream_release_unproven", "setup_failure")
                 if record["identity"]["rung"] == spec.rung and record["outcome"]["counts_as_failure"]:
                     failures += 1
@@ -190,6 +193,15 @@ class Records:
                 raise Stop("duplicate_request") from None
 
     @staticmethod
+    def _has_release_receipt(events):
+        return any(
+            event["kind"] == "transport_cleanup"
+            and event["data"].get("local_complete") is True
+            and event["data"].get("upstream_released") is True
+            for event in events
+        )
+
+    @staticmethod
     def _has_unreleased_staged_request(db, excluding_attempt):
         attempts = db.execute(
             "SELECT id,terminal FROM attempts WHERE id<>?", (excluding_attempt,)
@@ -207,17 +219,15 @@ class Records:
                 for event in events
             )
             requested = any(event["kind"] == "request" for event in events)
-            released = any(
-                event["kind"] == "transport_cleanup"
-                and event["data"].get("local_complete") is True
-                and event["data"].get("upstream_released") is True
-                for event in events
-            )
+            released = Records._has_release_receipt(events)
             if staged and requested and not released:
                 return True
             if terminal is not None:
                 record = json.loads(terminal)
-                if record["outcome"]["kind"] == "upstream_release_unproven":
+                if (
+                    record["outcome"]["kind"] == "upstream_release_unproven"
+                    and not released
+                ):
                     return True
         return False
 
@@ -227,6 +237,10 @@ class Records:
             event["time"] = times(now)
             event["elapsed_seconds"] = elapsed
         with self.connect() as db:
+            if kind == "request":
+                db.execute("BEGIN IMMEDIATE")
+                if self._has_unreleased_staged_request(db, attempt_id):
+                    raise Stop("upstream_release_unproven", "setup_failure")
             db.execute(
                 "INSERT INTO events(id,event) VALUES (?,?)",
                 (attempt_id, encode(event)),
@@ -330,9 +344,11 @@ class Records:
                 with self.claim(attempt_id):
                     record = self.read(attempt_id)
                     staged = record["local_only_proof"]["mode"] == "staged-pascal-mock-only"
-                    # A lost supervisor cannot certify local worker exit or
-                    # upstream release. Preserve uncertainty and fence retries.
-                    unproven = staged and record["resources"]["requests"] > 0
+                    unproven = (
+                        staged
+                        and record["resources"]["requests"] > 0
+                        and not self._has_release_receipt(record["log"])
+                    )
                     reason = "upstream_release_unproven" if unproven else "incomplete_run"
                     recovered.append(self.finish(attempt_id, now, "failed", reason))
             except RuntimeError:

@@ -10,7 +10,7 @@ The service interfaces support nonblocking start, poll and owned-request cancell
 
 The supervisor closes the record after normal completion, an exception, a worker crash, SIGKILL or its independent elapsed-time backstop. Cleanup targets only the worker's own process group. On macOS, a missing or exited group can return either `ESRCH` or `EPERM`; cleanup falls back to the owned child handle, reaps it, and verifies exit. Tests also prove a real blocked tool stops while an unrelated process remains alive.
 
-If the supervisor itself is interrupted, the independent `recover` command finishes abandoned records. An operating-system lock identifies a live supervisor, so recovery never guesses from a potentially reused process ID. Recovery is explicit in P1; nothing schedules it. For staged Pascal requests, a worker watchdog releases owned upstream work when its supervisor dies. Recovery cannot certify a receipt lost with that supervisor: it finalizes the record as `upstream_release_unproven` and fences later attempts. Live automatic recovery remains unapproved.
+If the supervisor itself is interrupted, the independent `recover` command finishes abandoned records. An operating-system lock identifies a live supervisor, so recovery never guesses from a potentially reused process ID. Recovery is explicit in P1; nothing schedules it. For staged Pascal requests, the worker watchdog kills its owned process group when its supervisor dies. Local termination cannot prove upstream release. Recovery therefore finalizes an unresolved request as `upstream_release_unproven` and fences later attempts unless the durable record already contains both local-completion and owned-release proof. Live automatic recovery remains unapproved.
 
 ## Admission and priority
 

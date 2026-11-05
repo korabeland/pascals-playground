@@ -665,6 +665,67 @@ def test_swap__delayed_growth__uses_later_endpoint_cause(rig, measurements, expe
     assert events(record, "cancellation")[-1]["request_ack"] is True
 
 
+@pytest.mark.parametrize(
+    "swap_values,cause,expected_status",
+    [
+        ((0, 0, 0.5), "self", "failed"),
+        ((0, 0, 0.5), "external", "operational_abort"),
+        ((0, 0, 0), "self", "passed"),
+        ((0.5, 0.5, 0), "self", "passed"),
+    ],
+)
+def test_swap__same_timestamp__uses_observation_order(
+    rig, swap_values, cause, expected_status
+):
+    from playground.fakes import FakeHost
+
+    class TiedTimestampHost(FakeHost):
+        def __init__(self, clock, memory_changes, priority_changes):
+            super().__init__(clock, memory_changes, priority_changes)
+            self.readings = iter(swap_values)
+            self.last_swap = swap_values[0]
+
+        def memory(self):
+            self.last_swap = next(self.readings, self.last_swap)
+            return Reading(0, 20, self.last_swap, cause=cause)
+
+    record = rig(
+        actions=(Request("check tied swap observations"),),
+        host_factory=lambda clock, memory, priority: TiedTimestampHost(clock, memory, priority),
+    )
+    assert record["outcome"]["status"] == expected_status
+    if expected_status != "passed":
+        assert record["outcome"]["kind"] == "swap_growth"
+        assert record["outcome"]["counts_as_failure"] is (expected_status == "failed")
+    if expected_status == "failed":
+        assert events(record, "cancellation")[-1]["request_ack"] is True
+
+
+@pytest.mark.parametrize("cause", ["unknown", "external"])
+def test_swap__growth_during_post_setup_admission__is_setup_failure(rig, cause):
+    from playground.fakes import FakeHost, FakeTools
+
+    class DelayedSetupTools(FakeTools):
+        def setup(self):
+            self.clock.sleep(2)
+            return super().setup()
+
+    class AdmissionSwapHost(FakeHost):
+        def memory(self):
+            swap = 0 if self.clock.monotonic() < 2 else 0.5
+            return Reading(self.clock.monotonic(), 20, swap, cause=cause)
+
+    record = rig(
+        actions=(Request("must not start before safe admission"),),
+        host_factory=lambda clock, memory, priority: AdmissionSwapHost(clock, memory, priority),
+        tools_factory=lambda clock: DelayedSetupTools(clock),
+    )
+    assert record["outcome"]["kind"] == "swap_growth"
+    assert record["outcome"]["status"] == "setup_failure"
+    assert record["outcome"]["counts_as_failure"] is False
+    assert not events(record, "request")
+
+
 @pytest.mark.parametrize("awake_seconds,expected", [(1200, "setup_failure"), (1202, "passed")])
 def test_admission__initial_awake_guarantee__subtracts_reading_age(rig, awake_seconds, expected):
     from playground.fakes import FakeHost

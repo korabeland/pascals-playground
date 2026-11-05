@@ -164,14 +164,13 @@ class Guard:
                 if latest_swap_at - t <= SWAP_HISTORY_SECONDS
             ]
             swap_causes = [
-                (m.cause if m.at > t else cause)
+                (m.cause if m.at >= t else cause)
                 for t, v, cause in self.swaps
                 if abs(m.at - t) <= SWAP_WINDOW_SECONDS
-                and m.at != t
-                and (m.swap_gib - v if m.at > t else v - m.swap_gib) >= 0.5
+                and (m.swap_gib - v if m.at >= t else v - m.swap_gib) >= 0.5
             ]
             if swap_causes:
-                swap_outcome = (
+                swap_outcome = "setup_failure" if admission else (
                     "operational_abort"
                     if all(cause == "external" for cause in swap_causes)
                     else "failed"

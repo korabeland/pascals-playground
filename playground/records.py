@@ -162,9 +162,8 @@ class Records:
             failures = 0
             for (value,) in db.execute("SELECT terminal FROM attempts WHERE terminal IS NOT NULL"):
                 record = json.loads(value)
-                if (
-                    record["outcome"]["kind"] == "upstream_release_unproven"
-                    and not self._has_release_receipt(record["log"])
+                if record["outcome"]["kind"] == "upstream_release_unproven" and not self._has_release_receipt(
+                    record["log"]
                 ):
                     raise Stop("upstream_release_unproven", "setup_failure")
                 if record["identity"]["rung"] == spec.rung and record["outcome"]["counts_as_failure"]:
@@ -203,19 +202,14 @@ class Records:
 
     @staticmethod
     def _has_unreleased_staged_request(db, excluding_attempt):
-        attempts = db.execute(
-            "SELECT id,terminal FROM attempts WHERE id<>?", (excluding_attempt,)
-        )
+        attempts = db.execute("SELECT id,terminal FROM attempts WHERE id<>?", (excluding_attempt,))
         for attempt_id, terminal in attempts:
             events = [
                 json.loads(value)
-                for (value,) in db.execute(
-                    "SELECT event FROM events WHERE id=? ORDER BY seq", (attempt_id,)
-                )
+                for (value,) in db.execute("SELECT event FROM events WHERE id=? ORDER BY seq", (attempt_id,))
             ]
             staged = any(
-                event["kind"] == "network_policy"
-                and event["data"].get("mode") == "staged-pascal-mock-only"
+                event["kind"] == "network_policy" and event["data"].get("mode") == "staged-pascal-mock-only"
                 for event in events
             )
             requested = any(event["kind"] == "request" for event in events)
@@ -224,10 +218,7 @@ class Records:
                 return True
             if terminal is not None:
                 record = json.loads(terminal)
-                if (
-                    record["outcome"]["kind"] == "upstream_release_unproven"
-                    and not released
-                ):
+                if record["outcome"]["kind"] == "upstream_release_unproven" and not released:
                     return True
         return False
 

@@ -1,6 +1,6 @@
 # Playground runner
 
-P1 provides an offline attempt runner and testable safety contracts. It has no live authority. The allowed gateways are the in-process fake and the frozen Pascal adapter for a loopback mock peer. The staged adapter shares captain activity with the supervisor and worker. There is no live model transport, profile deployment, installed captain-message listener, scheduler adapter, research fetcher, browser checker, visual checker, shelf or page builder. A fake service-check pass is recorded explicitly as a P1 result, never as a page verdict.
+P1 provides an offline attempt runner and testable safety contracts. It has no live authority. Phase 2 adds staged Pascal wiring for a loopback mock peer; [docs/pascal-p2.md](pascal-p2.md) owns its transport and activity contract. There is no live model transport, profile deployment, installed captain-message listener, scheduler adapter, research fetcher, browser checker, visual checker, shelf or page builder. A fake service-check pass is recorded explicitly as a P1 result, never as a page verdict.
 
 ## One attempt
 
@@ -10,7 +10,7 @@ The service interfaces support nonblocking start, poll and owned-request cancell
 
 The supervisor closes the record after normal completion, an exception, a worker crash, SIGKILL or its independent elapsed-time backstop. Cleanup targets only the worker's own process group. On macOS, a missing or exited group can return either `ESRCH` or `EPERM`; cleanup falls back to the owned child handle, reaps it, and verifies exit. Tests also prove a real blocked tool stops while an unrelated process remains alive.
 
-If the supervisor itself is interrupted, the independent `recover` command finishes abandoned records. An operating-system lock identifies a live supervisor, so recovery never guesses from a potentially reused process ID. Recovery is explicit in P1; nothing schedules it. For staged Pascal requests, the worker watchdog kills its owned process group when its supervisor dies. Local termination cannot prove upstream release. Recovery therefore finalizes an unresolved request as `upstream_release_unproven` and fences later attempts unless the durable record already contains both local-completion and owned-release proof. Live automatic recovery remains unapproved.
+If the supervisor itself is interrupted, the independent `recover` command finishes abandoned records. An operating-system lock identifies a live supervisor, so recovery never guesses from a potentially reused process ID. Recovery is explicit in P1; nothing schedules it. For staged Pascal watchdog cleanup and retry fencing, see [docs/pascal-p2.md](pascal-p2.md). Live automatic recovery remains unapproved.
 
 ## Admission and priority
 
@@ -22,7 +22,7 @@ The worker stops for pressure, less than 4 GiB headroom, swap growth of at least
 
 A captain signal closes a sticky lease. Closing the lease and submitting work share one lock. A closed lease cancels only owned requests and tools and admits no replacement request. Unknown activity, an active protected job, a protected start within ten seconds, or a 35B eval closes admission. The protected signal stays closed until the provider explicitly reports the job finished. P1 does not cancel, queue, reroute, load or evict any other workload.
 
-The fake-service tests prove cancellation acknowledgement within two seconds of the signal's source timestamp, including detection delay between polls. A missing source timestamp cannot certify that target. Failure to acknowledge is recorded explicitly and does not reopen admission. The staged Pascal tests additionally exercise the Python monitor, shared captain hook, loopback HTTP cancellation and a blocked confined tool. They require both local completion and an owned upstream-release acknowledgement. They do not certify a live model backend or enable daytime inference.
+The fake-service tests prove cancellation acknowledgement within two seconds of the signal's source timestamp, including detection delay between polls. A missing source timestamp cannot certify that target. Failure to acknowledge is recorded explicitly and does not reopen admission. Phase 2's mock-only cancellation proof and its limits are documented in [docs/pascal-p2.md](pascal-p2.md).
 
 ## Windows, approvals and limits
 

@@ -100,6 +100,43 @@ def test_approval__restart_with_same_reference__requires_fresh_approval(rig):
         rig.store.reserve(replace(first, attempt_id="restart"), rig.now)
 
 
+def test_night_retry__same_failed_inputs__requires_new_correction(rig):
+    first = spec(rig.now, "failed-night")
+    first = replace(first, approval=Approval("rung-approval", rig.now, "captain", "rung-binding"))
+    rig.store.start(first, rig.now)
+    rig.store.finish(first.attempt_id, rig.now, "failed", "synthetic_failure")
+
+    retry_at = rig.now + timedelta(days=1)
+    repeated = replace(
+        first,
+        attempt_id="repeated-night",
+        window_start=retry_at,
+        window_end=retry_at + timedelta(hours=3),
+    )
+    rig.store.start(repeated, retry_at)
+    with pytest.raises(Stop, match="retry_correction_required"):
+        rig.store.reserve(repeated, retry_at)
+
+
+def test_night_retry__changed_feedback__reuses_rung_approval(rig):
+    first = spec(rig.now, "failed-night")
+    first = replace(first, approval=Approval("rung-approval", rig.now, "captain", "rung-binding"))
+    rig.store.start(first, rig.now)
+    rig.store.finish(first.attempt_id, rig.now, "failed", "synthetic_failure")
+
+    retry_at = rig.now + timedelta(days=1)
+    corrected = replace(
+        first,
+        attempt_id="corrected-night",
+        window_start=retry_at,
+        window_end=retry_at + timedelta(hours=3),
+        previous_errors=("correct the failing parser boundary",),
+    )
+    rig.store.start(corrected, retry_at)
+    rig.store.reserve(corrected, retry_at)
+    assert corrected.approval.binding == first.approval.binding
+
+
 @pytest.mark.parametrize(
     "change",
     [

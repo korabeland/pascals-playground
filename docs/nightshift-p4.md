@@ -14,11 +14,13 @@ There is no production launch command or submission switch in P4.
 A captain approval binds the rung, brief, model digests, profile, limits and other
 work inputs through `rung_binding(spec)`. It excludes retry feedback and the
 nightly window, so an unchanged approved rung can be retried on a later night
-without another per-run approval. Changed work inputs invalidate the approval. The runner's
-private transactional reservation permits one attempt per Eastern night,
-including rung zero and failed or interrupted attempts. Setup failures before
-reservation do not consume an attempt. A Nightshift retry cannot bypass that
-reservation.
+without another per-run approval. Changed work inputs invalidate the approval.
+The runner's private transactional reservation permits one attempt per Eastern
+night, including rung zero and failed or interrupted attempts. Setup failures
+before reservation do not consume an attempt. After a failed attempt, a retry
+of the same approved rung needs non-empty `previous_errors` that differ from the
+last failed attempt. Repeating the same inputs is refused. A Nightshift retry
+cannot bypass the reservation.
 
 The injected schedule reader must provide fresh, complete occupancy observations
 for Hermes cron, Perian spine, launchd and Nightshift. Missing owners, unknown or

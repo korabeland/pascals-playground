@@ -26,6 +26,7 @@ def test_evals__opt_in_export__isolated_and_idempotent(rig, tmp_path):
     export_evals(rig.store, "attempt-1")
     rows = list(csv.DictReader(path.read_text().splitlines()))
     assert len(rows) == 1 and rows[0]["run_id"] == "attempt-1"
+    assert rows[0]["failure_reason"] == ""
     assert path.parent == rig.store.root
     assert path.stat().st_mode & 0o077 == 0
     assert original.read_text() == "original results\n"
@@ -43,7 +44,9 @@ def test_evals__legacy_terminal_snapshot__derives_summary_without_rewriting(rig)
             del record["report"]
             return record
 
-    export_evals(LegacyRecords(), "attempt-1")
+    path = export_evals(LegacyRecords(), "attempt-1")
+    rows = list(csv.DictReader(path.read_text().splitlines()))
+    assert rows[0]["failure_reason"] == ""
     assert "report" in original_read("attempt-1")
 
 

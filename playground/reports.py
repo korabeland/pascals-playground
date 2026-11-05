@@ -82,7 +82,7 @@ def eval_row(record):
         "task": f"rung-{report['rung']}",
         "sampling_params": json.dumps(record["model_and_profile"]["applied"]),
         "status": report["outcome"]["status"],
-        "failure_reason": report["outcome"]["kind"],
+        "failure_reason": "" if report["outcome"]["status"] == "passed" else report["outcome"]["kind"],
         "wall_time_s": report["resources"]["elapsed_seconds"],
         "condition": "playground-offline-unscored-export",
         "notes": report["grade"],

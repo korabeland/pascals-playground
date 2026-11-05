@@ -105,6 +105,9 @@ class Records:
                 "day": asdict(spec.approval) if spec.approval else None,
                 "nightshift": spec.admission_reference,
                 "binding": spec.binding(),
+                "nightshift_rung_binding": (
+                    spec.approval.binding if spec.mode == "night" and spec.approval else None
+                ),
             },
             "model_and_profile": {
                 "profile": spec.profile,
@@ -155,6 +158,7 @@ class Records:
             if self._has_unreleased_staged_request(db, spec.attempt_id):
                 raise Stop("upstream_release_unproven", "setup_failure")
             failures = 0
+            failed_retries = []
             for (value,) in db.execute("SELECT terminal FROM attempts WHERE terminal IS NOT NULL"):
                 record = json.loads(value)
                 if record["outcome"]["kind"] == "upstream_release_unproven" and not self._has_release_receipt(
@@ -163,6 +167,20 @@ class Records:
                     raise Stop("upstream_release_unproven", "setup_failure")
                 if record["identity"]["rung"] == spec.rung and record["outcome"]["counts_as_failure"]:
                     failures += 1
+                if (
+                    spec.mode == "night"
+                    and record["identity"]["mode"] == "night"
+                    and record["identity"]["rung"] == spec.rung
+                    and record["outcome"]["status"] == "failed"
+                    and record["approval"].get("nightshift_rung_binding")
+                    == (spec.approval.binding if spec.approval else None)
+                ):
+                    failed_retries.append(record)
+            if failed_retries:
+                previous = max(failed_retries, key=lambda item: item["time"]["end"]["utc"])
+                previous_errors = previous["brief_and_inputs"]["previous_errors"]
+                if not spec.previous_errors or list(spec.previous_errors) == previous_errors:
+                    raise Stop("retry_correction_required", "setup_failure")
             if spec.rung > 0 and failures >= 3:
                 raise Stop("rung_paused", "setup_failure")
             for key in keys:

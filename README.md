@@ -10,6 +10,8 @@ The first track is interactive 3D web pages, run locally only.
 
 Phase 1 implements the runner and its safety rails. Phase 2 connects the frozen Pascal adapter to a loopback mock gateway and mock model. The runner allows only that staged adapter and the in-process fake. Nothing installs, schedules or connects to live Pascal, Hermes, Ollama or Nightshift. No model is loaded or called. Daytime inference stays disabled. There is no page builder, browser checker, visual checker or publishing path.
 
+Phase 4 adds a build-only Nightshift tenant, private terminal reports and an optional Playground-only evals CSV. Job preparation uses Nightshift's validator and admission rules with synthetic services during verification. It cannot submit jobs. Live captain-priority enforcement needs separate Nightshift work before deployment. The contract and proof limits are in [docs/nightshift-p4.md](docs/nightshift-p4.md).
+
 The contracts are `docs/brainstorms/2026-10-23-pascals-playground-requirements.md` and `docs/brainstorms/2026-11-03-pascals-playground-p0-amendment.md`. Their phase-approval statements describe the earlier document-only stage. The runner and remaining live integration boundaries are described in [docs/runner.md](docs/runner.md). The staged wiring and its proof limits are described in [docs/pascal-p2.md](docs/pascal-p2.md).
 
 ## Verification

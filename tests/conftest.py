@@ -1,12 +1,15 @@
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
-from playground.contracts import Approval, Limits, Spec
+from playground.contracts import Approval, Limits, Request, Spec
 from playground.fakes import FakeChecker, FakeClock, FakeGateway, FakeHost, FakeTools
 from playground.records import Records
+from playground.gates import EASTERN
+from playground.nightshift import OWNERS, ScheduleState, Tenant, rung_binding
 from playground.runner import Services, run_attempt
 
 
@@ -82,3 +85,64 @@ def rig(tmp_path):
     run.store = store
     run.now = now
     return run
+
+
+class FakeAdmission:
+    def __init__(self, *, aux=9, available=True):
+        self.aux, self.available = aux, available
+        self.ceiling = None
+
+    def gather(self, job, deadline):
+        return SimpleNamespace(
+            aux_resident_gb=self.aux, resident_total_gb=self.aux, total_gb=48, headroom_gb=4
+        )
+
+    def evaluate(self, inputs):
+        return SimpleNamespace(admitted=self.available)
+
+    def validate(self, data, stem, ceiling):
+        # Schema correctness is checked independently against actual Nightshift
+        # in test_nightshift_contract, not asserted by this fake.
+        self.ceiling = ceiling
+        return data["job"]
+
+
+@pytest.fixture
+def tenant_rig(rig):
+    def make(*, at=None, state_changes=(), rules=None, attempt_id="night-1", rung=1):
+        start = at or datetime(2026, 11, 5, 22, tzinfo=EASTERN)
+        clock = FakeClock(start)
+        spec = Spec(
+            attempt_id,
+            "night",
+            rung,
+            "fixture",
+            "approved",
+            "fake",
+            "hash",
+            (("fake-model", "digest"),),
+            start,
+            start + timedelta(hours=8),
+            Limits(elapsed_seconds=60, request_seconds=30),
+        )
+        spec = replace(spec, approval=Approval("approved-rung", start, "captain", rung_binding(spec)))
+
+        def schedule():
+            state = ScheduleState(clock.monotonic(), OWNERS, known=True, dawn_ok=True, phase="NIGHT")
+            for when, changes in state_changes:
+                if clock.monotonic() >= when:
+                    state = replace(state, **changes)
+            return state
+
+        tenant = Tenant(clock, FakeHost(clock), rules or FakeAdmission(), schedule, spec, peak_gib=2)
+        gateway = FakeGateway(clock, spec.profile_hash, spec.models, ("stall",))
+
+        def run():
+            admitted, job = tenant.prepare(["/usr/bin/false"])
+            services = Services(clock, tenant, gateway, FakeTools(clock), FakeChecker())
+            result = run_attempt(admitted, [Request("synthetic")], services, rig.store)
+            return result, job
+
+        return tenant, clock, run
+
+    return make

@@ -1,0 +1,96 @@
+# P4: offline Nightshift tenant
+
+P4 builds job data and rehearses admission and preemption. It installs nothing,
+submits nothing and calls no model. The tenant accepts only night specifications
+with a declared 1–2 GiB peak. The tool allowance cannot exceed that peak. This is
+an offline trial envelope, not a measured budget for a real model.
+
+`Tenant.prepare(command)` returns the bound runner specification and a validated
+Nightshift job dictionary. `job_toml(data)` renders the inline `[job]` table in
+memory. Neither function writes a job file or executes the command. Tests use
+`/usr/bin/false` as an inert command declaration; they never execute that job.
+There is no production launch command or submission switch in P4.
+
+A captain approval binds the rung, brief, model digests, profile, limits and other
+work inputs through `rung_binding(spec)`. It excludes retry feedback and the
+nightly window, so an unchanged approved rung can be retried on a later night
+without another per-run approval. Changed work inputs invalidate the approval.
+The runner's private transactional reservation permits one attempt per Eastern
+night, including rung zero and failed or interrupted attempts. Setup failures
+before reservation do not consume an attempt. After any failed attempt at a
+rung, a night retry of that rung needs non-empty `previous_errors` that differ
+from the last failed attempt, whether that attempt ran by day or night. Repeating
+the same inputs is refused. A Nightshift retry cannot bypass the reservation.
+
+The injected schedule reader must provide fresh, complete occupancy observations
+for Hermes cron, Perian spine, launchd and Nightshift. Missing owners, unknown or
+stale observations, pending or active captain work, active protected work and
+boundaries within ten seconds all close admission. Individual protected jobs
+carry their owner, name and activity or countdown. The tenant also checks the
+underlying runner host. The schedule reader is a contract, not an installed live
+collector. No Hermes state or launchd definition is read by this implementation.
+
+Nightshift owns the 22:00–06:00 window. The tenant uses an anchored 06:00 deadline,
+including across daylight saving changes. It calls Nightshift's actual
+`gather_admission_inputs` and `evaluate_admission`, alongside the conservative
+approved ceiling `48 - 4 - max(9, live aux GiB)`. Smaller configured budgets remain
+binding. Every preparation uses Nightshift's actual `validate_submission`, with
+that live ceiling. Every runner priority poll repeats admission. Any refusal is
+sticky for that tenant instance. Unknown readers fail closed.
+
+The existing runner cancels only its owned request and tools. Its process
+supervisor supplies the existing kill backstop. At 06:00 the tenant refuses work
+through 06:30 and beyond; it has no restore, cleanup, eviction or sunrise API.
+A failed dawn observation refuses admission. Nothing from Playground attempts to
+repair the handback or compete with the independent sunrise.
+
+## Reports and optional comparisons
+
+Newly closed records contain a structured `report`, including recovered
+abandoned attempts. Exports derive the same summary from older terminal snapshots
+that predate this field, without changing those immutable records. The report
+records the outcome, written grade, checker, resources, approval, model identity
+and start/end times in the existing private database.
+
+`export_evals(records, attempt_id)` is an explicit optional export. It writes only
+`playground-evals.csv` under that private records root. The wide columns follow
+evals' vocabulary, with unknown measurements left empty. Rows identify the
+Playground harness and offline condition. Repeated exports do not duplicate a
+run. The writer refuses symlink and hardlink destinations and nonprivate files.
+It accepts no destination path and never imports the original evals writer.
+Original evals results remain separate.
+
+## Verification and limits
+
+The full offline suite is `./scripts/test`. It replays the 21:30 exclusion, the
+06:00 boundary during a pending request, the sunrise exclusion interval, failed
+dawn observations, captain arrivals, lost admission and each enabled protected
+job named in the approved plan's inventory. Both approaching and active job
+signals are exercised. Disabled definitions and unscheduled stub plists are not
+activated. These are synthetic occupancy replays, not proof of loaded timer
+parity or a live collector. Existing process and sandbox tests cover the runner's
+owned-process backstop. No real Nightshift kill or model restore is tested.
+
+The optional compatibility test imports only code from an explicit Nightshift
+checkout. All configured phase, heartbeat and stop-flag paths point to temporary
+synthetic state; the residency client is fake. Run it with:
+
+```sh
+PLAYGROUND_NIGHTSHIFT_CHECKOUT=/Users/korabeland/ai-workstation/nightshift ./scripts/test
+```
+
+The normal suite explicitly skips that external-checkout proof. The compatibility
+test accepts the rendered job with Nightshift's real parser and validator,
+rejects unsupported priority and excessive peaks, and exercises the real
+admission calculation with stale watchdog, stop-admitting and dawn inputs.
+
+## Separate Nightshift work required before live use
+
+The reviewed Nightshift checkout orders work first come, first served, rejects a
+`priority` field, carries one-off jobs forward and retries failures. A snapshot
+check inside Playground cannot make submission and subsequent captain arrivals
+atomic with that queue. Nightshift therefore needs its own subordinate tenant
+selection and preemption support before deployment. It must keep captain work
+ahead of Playground without moving or evicting captain jobs. A live collector
+must also establish complete occupancy and dawn status. P4 adds neither change,
+and provides no way to submit a job. P5–P7 and R17 remain separate approval gates.

@@ -1,0 +1,120 @@
+"""Private end-of-run summaries and a fixed Playground-only evals export."""
+
+from __future__ import annotations
+
+import csv
+import fcntl
+import json
+import os
+import stat
+
+
+def summary(record):
+    return {
+        "schema": 1,
+        "project": "pascals-playground",
+        "attempt_id": record["identity"]["attempt_id"],
+        "rung": record["identity"]["rung"],
+        "mode": record["identity"]["mode"],
+        "outcome": record["outcome"],
+        "grade": record["written_grade"],
+        "checker": record["checker"],
+        "start": record["time"]["start"],
+        "end": record["time"]["end"],
+        "resources": {
+            key: record["resources"][key]
+            for key in ("requests", "tool_calls", "elapsed_seconds", "peak_own_gib", "peak_tool_gib")
+        },
+        "approval": record["approval"],
+        "model_and_profile": record["model_and_profile"],
+    }
+
+
+# Evals' wide CSV vocabulary, deliberately owned here with no import of its
+# writer or its default path. Unknown measurements remain empty.
+EVAL_COLUMNS = (
+    "run_id",
+    "timestamp",
+    "model_tag",
+    "model_digest",
+    "backend_type",
+    "backend_name",
+    "harness",
+    "harness_version",
+    "task_pack",
+    "task_pack_version",
+    "task",
+    "repetition_index",
+    "context_length",
+    "temperature",
+    "thinking",
+    "seed",
+    "suite_commit",
+    "sampling_params",
+    "status",
+    "failure_reason",
+    "prompt_tokens",
+    "completion_tokens",
+    "total_tokens",
+    "wall_time_s",
+    "prefill_tokens_per_sec",
+    "decode_tokens_per_sec",
+    "peak_memory_mb",
+    "cost_usd",
+    "condition",
+    "notes",
+)
+
+
+def eval_row(record):
+    report = record.get("report") or summary(record)
+    model = record["model_and_profile"]["models"][0]
+    return {
+        "run_id": report["attempt_id"],
+        "timestamp": report["start"]["utc"],
+        "model_tag": model[0],
+        "model_digest": model[1],
+        "backend_type": record["local_only_proof"]["mode"],
+        "backend_name": "playground-offline",
+        "harness": "pascals-playground",
+        "harness_version": "p4-build-only-v1",
+        "task_pack": "playground",
+        "task": f"rung-{report['rung']}",
+        "sampling_params": json.dumps(record["model_and_profile"]["applied"]),
+        "status": report["outcome"]["status"],
+        "failure_reason": "" if report["outcome"]["status"] == "passed" else report["outcome"]["kind"],
+        "wall_time_s": report["resources"]["elapsed_seconds"],
+        "condition": "playground-offline-unscored-export",
+        "notes": report["grade"],
+    }
+
+
+def export_evals(records, attempt_id):
+    """Opt-in, idempotent CSV export under the private records root only.
+
+    There is no output-path argument and no access to the original evals store.
+    A symlink or hardlink destination is refused, including on a repeated call.
+    """
+    record = records.read(attempt_id)
+    if record["outcome"] is None:
+        raise ValueError("only terminal attempts can be exported")
+    row = eval_row(record)
+    path = records.root / "playground-evals.csv"
+    fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "r+", encoding="utf-8", newline="") as stream:
+        fcntl.flock(stream, fcntl.LOCK_EX)
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or stat.S_IMODE(info.st_mode) & 0o077:
+            raise ValueError("export must be a private, unlinked regular file")
+        reader = csv.DictReader(stream)
+        if info.st_size and reader.fieldnames != list(EVAL_COLUMNS):
+            raise ValueError("unexpected Playground evals schema")
+        rows = list(reader)
+        if not any(item["run_id"] == attempt_id for item in rows):
+            writer = csv.DictWriter(stream, fieldnames=EVAL_COLUMNS, lineterminator="\n")
+            if not info.st_size:
+                writer.writeheader()
+            writer.writerow(row)
+            stream.flush()
+            os.fsync(stream.fileno())
+    return path

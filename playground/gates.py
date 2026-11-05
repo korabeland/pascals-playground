@@ -13,6 +13,8 @@ EASTERN = ZoneInfo("America/New_York")
 RESERVE_GIB = 4
 TOOLS_GIB = 4
 MODEL_GROWTH_GIB = 6
+SWAP_WINDOW_SECONDS = 30
+SWAP_HISTORY_SECONDS = SWAP_WINDOW_SECONDS + 5
 SAMPLE_SECONDS = 0.25  # Also bounds fake-service cancellation detection.
 CLEANUP_SECONDS = 2
 
@@ -156,9 +158,15 @@ class Guard:
             if admission and awake_remaining < self.spec.limits.elapsed_seconds:
                 raise Stop("awake_not_guaranteed", "setup_failure")
             latest_swap_at = max(m.at, max((t for t, _ in self.swaps), default=m.at))
-            self.swaps = [(t, v) for t, v in self.swaps if 0 <= latest_swap_at - t <= 30]
-            baseline = [v for t, v in self.swaps if t <= m.at]
-            if baseline and m.swap_gib - min(baseline) >= 0.5:
+            self.swaps = [
+                (t, v) for t, v in self.swaps if latest_swap_at - t <= SWAP_HISTORY_SECONDS
+            ]
+            if any(
+                abs(m.at - t) <= SWAP_WINDOW_SECONDS
+                and m.at != t
+                and (m.swap_gib - v if m.at > t else v - m.swap_gib) >= 0.5
+                for t, v in self.swaps
+            ):
                 raise Stop("swap_growth", outcome)
             self.swaps.append((m.at, m.swap_gib))
 

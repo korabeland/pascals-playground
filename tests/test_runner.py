@@ -592,6 +592,37 @@ def test_swap__older_cached_reading__preserves_newer_baseline(rig):
     assert record["outcome"]["kind"] == "swap_growth"
 
 
+@pytest.mark.parametrize(
+    "measurements",
+    [
+        ((0, 0.1), (2, 0.5), (1, 0.0)),
+        ((0, 0.0), (2, 0.1), (1, 0.5)),
+    ],
+)
+def test_swap__delayed_reading__checks_pairs_in_both_time_directions(rig, measurements):
+    from playground.fakes import FakeHost
+
+    class DelayedSwapHost(FakeHost):
+        def memory(self):
+            now = self.clock.monotonic()
+            measurement_at, swap_gib = measurements[0]
+            for received_at, sample in zip((0, 2, 4), measurements):
+                if now >= received_at:
+                    measurement_at, swap_gib = sample
+            return Reading(measurement_at, 20, swap_gib)
+
+    record = rig(
+        actions=(Request("wait for delayed swap measurement"),),
+        host_factory=lambda clock, memory, priority: DelayedSwapHost(clock, memory, priority),
+        modes=("stall",),
+    )
+    assert record["outcome"]["kind"] == "swap_growth"
+    assert record["outcome"]["status"] == "failed"
+    assert record["outcome"]["counts_as_failure"] is True
+    assert len(events(record, "request")) == 1
+    assert events(record, "cancellation")[-1]["request_ack"] is True
+
+
 @pytest.mark.parametrize("awake_seconds,expected", [(1200, "setup_failure"), (1202, "passed")])
 def test_admission__initial_awake_guarantee__subtracts_reading_age(rig, awake_seconds, expected):
     from playground.fakes import FakeHost

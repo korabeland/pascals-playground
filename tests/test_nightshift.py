@@ -1,0 +1,184 @@
+"""Synthetic scheduler replay at the public runner boundary, never live jobs."""
+
+from datetime import datetime
+
+import pytest
+
+from conftest import FakeAdmission
+from playground.gates import EASTERN, Stop
+from playground.nightshift import ProtectedJob
+
+
+@pytest.mark.parametrize("aux,ceiling", [(0, 35), (9, 35), (12, 32), (42, 2)])
+def test_tenant__live_aux_changes_ceiling__uses_reserved_floor(tenant_rig, aux, ceiling):
+    rules = FakeAdmission(aux=aux)
+    tenant, _, _ = tenant_rig(rules=rules)
+    spec, data = tenant.prepare(["/usr/bin/false"])
+    assert rules.ceiling == ceiling
+    assert data["job"]["peak_gb"] == 2
+    assert spec.admission_reference.startswith("nightshift-build-only:")
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"captain_pending": True},
+        {"captain_active": True},
+        {"known": False},
+        {"owners": frozenset({"nightshift"})},
+        {"at": -6},
+        {"dawn_ok": False},
+        {"phase": "DAY"},
+        {"protected_in_seconds": float("nan")},
+    ],
+)
+def test_tenant__unsafe_snapshot__no_job_or_request(tenant_rig, changes):
+    tenant, _, run = tenant_rig(state_changes=[(0, changes)])
+    with pytest.raises(Stop):
+        run()
+    assert tenant.closed
+
+
+# Complete definition-only inventory from the approved plan. Every named owner
+# receives an approaching and an active conflict replay. These are synthetic
+# occupancy signals, not a live timer collector or loaded-launchd parity proof.
+PROTECTED = {
+    "hermes": [
+        "Easton seen-log reconciler",
+        "Easton MD Daily Discovery",
+        "pascal-standup",
+        "Local LLM News Digest (script)",
+    ],
+    "perian": [
+        "aux-watchdog",
+        "stall-alert",
+        "brain-sync",
+        "brain-digest",
+        "improvement-feeder",
+        "qmd-reindex",
+        "health-check",
+        "weekly-report",
+        "eval-regression",
+    ],
+    "launchd": [
+        "ai.hermes.gateway",
+        "com.hermes.pascal-heartbeat",
+        "com.perian.crew-keepalive",
+        "com.perian.scheduler",
+        "com.perian.ollama-env",
+        "ai.nightshift.dawn-wake-rearm",
+        "com.gbrain.autopilot",
+        "no-mistakes.daemon",
+        "local.atb.snapshot",
+        "com.korab.career-ops.scan",
+        "com.korab.korabeland.pageview-export",
+        "homebrew.mxcl.postgresql@17",
+        "com.google.GoogleUpdater.wake",
+        "com.google.ai_edge.foresight.refresh_calendar_events",
+    ],
+    "nightshift": [
+        "foreman-tick",
+        "watchdog",
+        "window-open",
+        "supervisor",
+        "sunrise",
+        "digest",
+        "digest-fallback",
+    ],
+}
+
+
+@pytest.mark.parametrize(
+    "owner,name", [(owner, name) for owner, names in PROTECTED.items() for name in names]
+)
+@pytest.mark.parametrize("active", [False, True])
+def test_tenant__protected_owner_boundary__preempts_only_playground(tenant_rig, owner, name, active):
+    job = ProtectedJob(owner, name, active=active, starts_in_seconds=None if active else 10)
+    _, _, run = tenant_rig(state_changes=[(1, {"jobs": (job,)})])
+    result, _ = run()
+    assert result["outcome"]["kind"] == "night_admission_lost", (owner, name)
+    assert result["outcome"]["status"] == "operational_abort"
+    cancellation = next(e["data"] for e in result["log"] if e["kind"] == "cancellation")
+    assert cancellation["target_met"] and cancellation["request_ack"]
+    assert result["resources"]["requests"] == 1
+    assert result["resources"]["elapsed_seconds"] <= 3
+
+
+@pytest.mark.parametrize("changes", [{"captain_pending": True}, {"dawn_ok": False}, {"known": False}])
+def test_tenant__midrun_priority_or_handback_failure__cancels(tenant_rig, changes):
+    _, _, run = tenant_rig(state_changes=[(1, changes)])
+    result, _ = run()
+    assert result["outcome"]["status"] == "operational_abort"
+    assert any(e["kind"] == "cancellation" and e["data"]["target_met"] for e in result["log"])
+
+
+@pytest.mark.parametrize("hour,minute", [(21, 30), (6, 0), (6, 15), (6, 30)])
+def test_tenant__cutoff_and_sunrise_window__refuses(tenant_rig, hour, minute):
+    _, _, run = tenant_rig(at=datetime(2026, 11, 6, hour, minute, tzinfo=EASTERN))
+    with pytest.raises(Stop, match="night_window"):
+        run()
+
+
+def test_tenant__clock_crosses_six__sticky_refusal(tenant_rig):
+    tenant, clock, _ = tenant_rig(at=datetime(2026, 11, 6, 5, 59, tzinfo=EASTERN))
+    tenant.prepare(["/usr/bin/false"])
+    clock.sleep(60)
+    assert not tenant.priority().night_admitted
+    clock.sleep(16 * 3600)
+    assert not tenant.priority().night_admitted
+
+
+@pytest.mark.parametrize("rung", [0, 1])
+def test_tenant__second_attempt_after_restart__night_already_used(tenant_rig, rig, rung):
+    _, _, first = tenant_rig(attempt_id="first", rung=rung)
+    first()
+    _, _, second = tenant_rig(attempt_id="second", rung=rung)
+    result, _ = second()
+    assert result["outcome"]["kind"] == "night_used"
+    assert result["resources"]["requests"] == 0
+
+
+def test_tenant__admission_lost__never_reopens(tenant_rig):
+    rules = FakeAdmission()
+    tenant, _, _ = tenant_rig(rules=rules)
+    tenant.prepare(["/usr/bin/false"])
+    rules.available = False
+    assert not tenant.priority().night_admitted
+    rules.available = True
+    assert not tenant.priority().night_admitted
+
+
+def test_tenant__rung_approval_reused_next_night__changed_inputs_refused(tenant_rig):
+    from dataclasses import replace
+    from datetime import timedelta
+
+    from playground.nightshift import Tenant
+
+    first, _, _ = tenant_rig()
+    later, clock, _ = tenant_rig(at=datetime(2026, 11, 6, 22, tzinfo=EASTERN))
+    reused = replace(later.spec, approval=first.spec.approval)
+    Tenant(clock, later.host, later.rules, later.schedule, reused, peak_gib=2).prepare(["/usr/bin/false"])
+    for change in ({"brief": "unapproved"}, {"rung": 2}, {"models": (("other", "digest"),)}):
+        with pytest.raises(ValueError, match="captain-approved"):
+            Tenant(clock, later.host, later.rules, later.schedule, replace(reused, **change), peak_gib=2)
+    assert reused.window_start == first.spec.window_start + timedelta(days=1)
+
+
+def test_tenant__civil_cutoff_during_pending_request__runner_cancels(tenant_rig):
+    tenant, clock, run = tenant_rig(at=datetime(2026, 11, 6, 5, 58, tzinfo=EASTERN))
+    schedule = tenant.schedule
+
+    def crossing():
+        # A wall-clock correction reaches dawn while monotonic time remains
+        # within the attempt cap. The pending request must still be cancelled.
+        if clock.monotonic() >= 1:
+            from datetime import timedelta
+
+            clock.origin += timedelta(minutes=2)
+        return schedule()
+
+    tenant.schedule = crossing
+    result, _ = run()
+    assert result["outcome"]["status"] == "operational_abort"
+    assert result["outcome"]["kind"] in {"night_window", "night_admission_lost"}
+    assert any(e["kind"] == "cancellation" and e["data"]["request_ack"] for e in result["log"])

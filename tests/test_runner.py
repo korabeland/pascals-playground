@@ -395,10 +395,10 @@ def test_night__second_scored_attempt__refuses(rig):
     assert second["outcome"]["kind"] == "night_used"
 
 
-def test_night__same_request_after_crash__persistent_fence(rig):
+def test_night__practice_crash__consumes_night_attempt(rig):
     rig(mode="night", rung=0, actions=(Request("identical"),), modes=("crash",))
     record = rig(mode="night", rung=0, attempt_id="practice-retry", actions=(Request("identical"),))
-    assert record["outcome"]["kind"] == "duplicate_request"
+    assert record["outcome"]["kind"] == "night_used"
     assert not events(record, "request")
 
 

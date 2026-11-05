@@ -28,11 +28,11 @@ The fake-service tests prove cancellation acknowledgement within two seconds of 
 
 Night admission is restricted to 22:00 through 06:00 Eastern, with a 120-minute maximum including cleanup. Day admission starts at 07:15, after both standup and night handback, and reserves enough time to finish before 21:30. Daytime caps cannot exceed 20 minutes. UTC timestamps and the `America/New_York` zone handle daylight saving; the repeated autumn hour belongs to the same night.
 
-A daytime approval names the captain, approval ID and time. It covers the brief, profile and model digests, all settings, shelf and skill hashes, previous errors, limits and exact window. It expires after 15 unused minutes. State and approval are checked again immediately before work starts. A persistent reservation makes the approval single-use even after a crash. A restart needs a new approval. Scored night attempts reserve one slot per Eastern night. Setup failure before work does not consume that slot.
+A daytime approval names the captain, approval ID and time. It covers the brief, profile and model digests, all settings, shelf and skill hashes, previous errors, limits and exact window. It expires after 15 unused minutes. State and approval are checked again immediately before work starts. A persistent reservation makes the approval single-use even after a crash. A restart needs a new approval. All night attempts, including rung zero, reserve one slot per Eastern night. Setup failure before work does not consume that slot.
 
 Default caps are 16 requests, 64 tool calls, 2,048 reply tokens, 120 seconds per request and 30 seconds per tool. Each record stores the effective caps. Work stops two seconds before the total elapsed cap to leave room for cancellation. Cleanup is included in the measured total, and the supervisor has an OS-time backstop if an adapter violates the nonblocking interface. These are offline defaults, not authority to deploy a profile with those settings.
 
-Duplicate prompts are fenced durably for a night, including across crashed practice attempts. Retries must change their input. Duplicate or foreign response IDs fail. Reply truncation has its own `cut_off` outcome, separate from other reply-limit failures.
+Duplicate prompts are fenced durably for a night. A crashed practice attempt also consumes that night’s attempt slot; it cannot restart that night. Duplicate or foreign response IDs fail. Reply truncation has its own `cut_off` outcome, separate from other reply-limit failures.
 
 ## Tools and outside access
 

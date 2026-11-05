@@ -14,6 +14,7 @@ from pathlib import Path
 
 from .contracts import Spec, digest
 from .gates import EASTERN, Stop, night_key
+from .reports import summary
 
 
 def encode(value):
@@ -148,13 +149,7 @@ class Records:
             db.execute("INSERT INTO attempts(id,start) VALUES (?,?)", (spec.attempt_id, encode(record)))
 
     def reserve(self, spec, now):
-        keys = (
-            ["approval:" + spec.approval.reference]
-            if spec.mode == "day"
-            else ["night:" + night_key(now)]
-            if spec.rung > 0
-            else []
-        )
+        keys = ["approval:" + spec.approval.reference] if spec.mode == "day" else ["night:" + night_key(now)]
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
             if self._has_unreleased_staged_request(db, spec.attempt_id):
@@ -312,6 +307,7 @@ class Records:
             if outcome == "passed"
             else f"The run stopped at {reason}; inspect the recorded inputs and trace before retrying."
         )
+        record["report"] = summary(record)
         with self.connect() as db:
             db.execute(
                 "UPDATE attempts SET terminal=? WHERE id=? AND terminal IS NULL", (encode(record), attempt_id)

@@ -101,19 +101,20 @@ def test_approval__restart_with_same_reference__requires_fresh_approval(rig):
 
 
 @pytest.mark.parametrize("predecessor_mode,legacy", [("day", False), ("night", True)])
-def test_night_retry__same_rung_history__requires_new_correction(rig, predecessor_mode, legacy):
+def test_night_retry__same_rung_history__requires_new_correction(rig, tmp_path, predecessor_mode, legacy):
     first = spec(rig.now, "failed-predecessor")
     first = replace(
         first,
         mode=predecessor_mode,
         approval=Approval("rung-approval", rig.now, "captain", "rung-binding"),
     )
-    rig.store.start(first, rig.now)
-    rig.store.finish(first.attempt_id, rig.now, "failed", "synthetic_failure")
     if legacy:
         from playground.records import encode
 
-        old = rig.store.read(first.attempt_id)
+        source = Records(tmp_path / "legacy-source", rig.store.repository)
+        source.start(first, rig.now)
+        source.finish(first.attempt_id, rig.now, "failed", "synthetic_failure")
+        old = source.read(first.attempt_id)
         old["identity"]["attempt_id"] = "older-night-format"
         old["brief_and_inputs"].pop("previous_errors")
         with rig.store.connect() as db:
@@ -121,6 +122,9 @@ def test_night_retry__same_rung_history__requires_new_correction(rig, predecesso
                 "INSERT INTO attempts(id,start,terminal) VALUES (?,?,?)",
                 ("older-night-format", encode(old), encode(old)),
             )
+    else:
+        rig.store.start(first, rig.now)
+        rig.store.finish(first.attempt_id, rig.now, "failed", "synthetic_failure")
 
     retry_at = rig.now + timedelta(days=1)
     repeated = replace(

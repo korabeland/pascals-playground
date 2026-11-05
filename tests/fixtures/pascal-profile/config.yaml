@@ -1,0 +1,23 @@
+{
+  "profile": "playground",
+  "stage": "mock-only",
+  "daytime_inference": false,
+  "model": {
+    "default": "qwen3.6-35b-a3b",
+    "provider": "custom",
+    "context_length": 64000,
+    "reply_tokens": 2048,
+    "thinking": true
+  },
+  "fallback_providers": [],
+  "toolsets": [],
+  "mcp_servers": {},
+  "memory": {"memory_enabled": false, "user_profile_enabled": false},
+  "skills": {"external_dirs": [], "inline_shell": false, "template_vars": false},
+  "delegation": {"inherit_mcp_toolsets": false, "orchestrator_enabled": false},
+  "prefill_messages_file": "",
+  "curator": {"enabled": false},
+  "compression": {"enabled": false},
+  "model_catalog": {"enabled": false},
+  "tool_gib": 2
+}

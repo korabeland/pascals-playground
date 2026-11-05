@@ -1,0 +1,77 @@
+"""The two reviewed transports and parent-owned staged cancellation.
+
+The staged adapter is a frozen Pascal snapshot. Its network request state is
+worker-local. The parent keeps a separate control client with the same owner,
+registered before acknowledging each durable request intent.
+"""
+
+import time
+
+from .fakes import FakeGateway
+from .gates import Stop
+from .pascal.activity import PriorityHost
+from .pascal.gateway import Gateway, Pending
+
+
+def policy(services):
+    gateway = services.gateway
+    if isinstance(gateway, FakeGateway) and gateway.transport == "fake":
+        return {
+            "mode": "fake-services-only",
+            "inference": "in-process fake; no transport",
+        }
+    if (
+        type(gateway) is Gateway
+        and gateway.transport == "playground-p2-mock-http"
+        and type(services.host) is PriorityHost
+        and services.host.activity is gateway.activity
+        and services.activity_monitor is not None
+        and services.activity_monitor.activity is gateway.activity
+    ):
+        return {
+            "mode": "staged-pascal-mock-only",
+            "inference": f"HTTP mock protocol on 127.0.0.1:{gateway.port}; no redirects or live models",
+            "cancellation": "local worker completion AND owned upstream-release acknowledgement",
+            "daytime_inference": "disabled; synthetic mocks only",
+        }
+    raise Stop("p1_live_gateway_forbidden", "setup_failure")
+
+
+class OwnedControl:
+    def __init__(self, gateway):
+        self.gateway = Gateway(
+            gateway.profile,
+            gateway.activity,
+            f"http://127.0.0.1:{gateway.port}",
+            gateway.peer_identity,
+        )
+        self.gateway.owner = gateway.owner
+
+    def register(self, request_id):
+        self.gateway.pending[request_id] = Pending()
+
+    def cancel(self):
+        for request_id in self.gateway.pending:
+            self.gateway.cancel(request_id)
+
+    def finish(self, *, local_complete, started, signal_known=True):
+        # A reaped owned process group proves local transport completion. It
+        # does not prove that the peer stopped its upstream computation.
+        if local_complete:
+            for pending in self.gateway.pending.values():
+                pending.finished.set()
+        self.cancel()
+        while time.monotonic() < started + 2:
+            if all(p.released.is_set() for p in self.gateway.pending.values()):
+                break
+            time.sleep(0.01)
+        upstream = all(p.released.is_set() for p in self.gateway.pending.values())
+        elapsed = time.monotonic() - started
+        return {
+            "request_ids": list(self.gateway.pending),
+            "local_complete": local_complete,
+            "upstream_released": upstream,
+            "seconds": elapsed,
+            "signal_time_known": signal_known,
+            "target_met": local_complete and upstream and signal_known and elapsed <= 2,
+        }

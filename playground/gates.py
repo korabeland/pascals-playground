@@ -84,6 +84,7 @@ class Guard:
             raise Stop("night_window", "setup_failure" if admission else "operational_abort")
 
         p = self.host.priority()
+        mono = self.clock.monotonic()
         if not math.isfinite(p.at) or not 0 <= mono - p.at <= 5 or not p.known:
             raise Stop("priority_unknown", "setup_failure")
         countdown = p.protected_in_seconds
@@ -136,6 +137,7 @@ class Guard:
         sampled = admission or request or self.last_sample is None or mono - self.last_sample >= 2
         if sampled:
             m = self.host.memory()
+            mono = self.clock.monotonic()
             self.last_sample = mono
             nums = (m.at, m.free_gib, m.swap_gib, m.own_gib, m.tool_gib, m.awake_seconds)
             if any(not math.isfinite(v) or v < 0 for v in nums):

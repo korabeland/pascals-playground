@@ -1,28 +1,28 @@
-# Phase 1 runner
+# Playground runner
 
-P1 provides an offline attempt runner and testable safety contracts. It has no live authority. The only shipped gateway, host signals and checker are fake. There is no model transport, profile deployment, captain-message listener, scheduler adapter, research fetcher, browser checker, visual checker, shelf or page builder. A fake service-check pass is recorded explicitly as a P1 result, never as a page verdict.
+P1 provides an offline attempt runner and testable safety contracts. It has no live authority. The allowed gateways are the in-process fake and the frozen Pascal adapter for a loopback mock peer. The staged adapter shares captain activity with the supervisor and worker. There is no live model transport, profile deployment, installed captain-message listener, scheduler adapter, research fetcher, browser checker, visual checker, shelf or page builder. A fake service-check pass is recorded explicitly as a P1 result, never as a page verdict.
 
 ## One attempt
 
 The caller supplies a fixed brief, profile hash, resolved model tags and digests, limits, time window and approval or admission reference. The runner checks these inputs, creates the durable start record, then launches one worker in its own process group. The supervisor remains outside that group and owns the record. The worker waits for acknowledgement that each log entry was committed before starting the associated request or tool.
 
-The service interfaces support nonblocking start, poll and owned-request cancellation. The fake gateway can answer instantly, stall, cut off, duplicate a reply, crash or be killed. An attempt processes a sequence of small requests and file operations, then runs an independently supplied deterministic check. P1 does not turn a model response into executable code. P2 can connect a reviewed request path without replacing the policy and record contracts.
+The service interfaces support nonblocking start, poll and owned-request cancellation. The fake gateway can answer instantly, stall, cut off, duplicate a reply, crash or be killed. An attempt processes a sequence of small requests and file operations, then runs an independently supplied deterministic check. P1 does not turn a model response into executable code. P2 connects the reviewed mock request path without replacing the policy and record contracts.
 
 The supervisor closes the record after normal completion, an exception, a worker crash, SIGKILL or its independent elapsed-time backstop. Cleanup targets only the worker's own process group. On macOS, a missing or exited group can return either `ESRCH` or `EPERM`; cleanup falls back to the owned child handle, reaps it, and verifies exit. Tests also prove a real blocked tool stops while an unrelated process remains alive.
 
-If the supervisor itself is interrupted, the independent `recover` command finishes abandoned records. An operating-system lock identifies a live supervisor, so recovery never guesses from a potentially reused process ID. Recovery is explicit in P1; nothing schedules it. When P2 adds live services, automatic recovery and verified upstream cancellation must be connected before any live attempt.
+If the supervisor itself is interrupted, the independent `recover` command finishes abandoned records. An operating-system lock identifies a live supervisor, so recovery never guesses from a potentially reused process ID. Recovery is explicit in P1; nothing schedules it. For staged Pascal requests, a worker watchdog releases owned upstream work when its supervisor dies. Recovery cannot certify a receipt lost with that supervisor: it finalizes the record as `upstream_release_unproven` and fences later attempts. Live automatic recovery remains unapproved.
 
 ## Admission and priority
 
-Admission reads fake host state before starting and rechecks it after setup, immediately before reserving the attempt. Every model request checks memory and configuration again. While running, memory is sampled at least every two seconds; priority is checked every quarter second. Samples older than five seconds, future samples and unknown priority fail closed.
+Admission reads supplied host state before starting and rechecks it after setup, immediately before reserving the attempt. Every model request checks memory and configuration again. While running, memory is sampled at least every two seconds; priority is checked every quarter second. Samples older than five seconds, future samples and unknown priority fail closed.
 
 Admission requires normal pressure, mains power, an awake guarantee for the entire cap, and at least 14 GiB free: 4 GiB reserve, 4 GiB for browser/tools and 6 GiB for model growth. The envelope is fixed in P1. Tool allowance defaults to 2 GiB and must be between 1 and 3 GiB. Nothing reduces the envelope to fit.
 
-The worker stops for pressure, less than 4 GiB headroom, swap growth of at least 0.5 GiB within 30 seconds, stale readings, lost mains, lost lease, or its own measured memory breach. Own memory above 10 GiB or tool memory above the declared allowance is a failed attempt. A simultaneous external-pressure signal cannot hide the attempt's own breach. Unknown memory attribution is conservatively a failure; only affirmative external attribution makes pressure or swap preemption an operational abort. Real memory measurement and attribution remain integration work for P2.
+The worker stops for pressure, less than 4 GiB headroom, swap growth of at least 0.5 GiB within 30 seconds, stale readings, lost mains, lost lease, or its own measured memory breach. Own memory above 10 GiB or tool memory above the declared allowance is a failed attempt. A simultaneous external-pressure signal cannot hide the attempt's own breach. Unknown memory attribution is conservatively a failure; only affirmative external attribution makes pressure or swap preemption an operational abort. Real memory measurement and attribution remain prerequisites for later live integration.
 
 A captain signal closes a sticky lease. Closing the lease and submitting work share one lock. A closed lease cancels only owned requests and tools and admits no replacement request. Unknown activity, an active protected job, a protected start within ten seconds, or a 35B eval closes admission. The protected signal stays closed until the provider explicitly reports the job finished. P1 does not cancel, queue, reroute, load or evict any other workload.
 
-The fake-service tests prove cancellation acknowledgement within two seconds of the signal's source timestamp, including detection delay between polls. A missing source timestamp cannot certify that target. Failure to acknowledge is recorded explicitly and does not reopen admission. This does not certify a live gateway or enable daytime inference; P2 must prove its actual transport and captain signal.
+The fake-service tests prove cancellation acknowledgement within two seconds of the signal's source timestamp, including detection delay between polls. A missing source timestamp cannot certify that target. Failure to acknowledge is recorded explicitly and does not reopen admission. The staged Pascal tests additionally exercise the Python monitor, shared captain hook, loopback HTTP cancellation and a blocked confined tool. They require both local completion and an owned upstream-release acknowledgement. They do not certify a live model backend or enable daytime inference.
 
 ## Windows, approvals and limits
 
@@ -56,10 +56,10 @@ Own time, request, reply, tool or memory breaches count toward the rung's failur
 
 ## Bounded reuse check
 
-Read-only inspection covered Nightshift's admission and workledger, the evals cancellation fence, Perian's model lock and sandbox policy, and installed tools. Reused installed macOS `sandbox-exec` with tighter file-read scope; adopted admission and cancellation patterns without importing live code. The live ledger, scheduler lock and model proxy were rejected as runtime dependencies because they would couple P1 to active services. No code was copied or vendored.
+Read-only inspection covered Nightshift's admission and workledger, the evals cancellation fence, Perian's model lock and sandbox policy, and installed tools. Reused installed macOS `sandbox-exec` with tighter file-read scope; adopted admission and cancellation patterns without importing live code. The live ledger, scheduler lock and model proxy were rejected as runtime dependencies because they would couple P1 to active services. P1 copied no runtime code. P2 includes a pinned snapshot of the separate Pascal adapter; its provenance is documented in `docs/pascal-p2.md`.
 
 ## Validation and later boundaries
 
 `./scripts/test` runs the full offline suite on macOS. Lint and formatting checks are documented in the README. The suite covers start-before-model ordering, crash/kill recovery, immutable closure, admission, every resource cap, approval and digest drift, duplicate fencing, priority, two-second fake cancellation, daylight saving and real tool isolation. CI runs the same suite on macOS; no test loads or calls a model.
 
-P2 must provide the reviewed live profile, local-only request transport, trustworthy memory and priority signals, upstream cancellation proof, and recovery wiring. P3 and later remain outside this change. No later checker, theme, site or Nightshift tenant is built here.
+The staged P2 transport and activity wiring are tested against mocks. A live peer, live memory attribution, installation of the captain hook and approved automatic recovery remain prerequisites for any live use. P3 and later remain outside this change. No later checker, theme, site or Nightshift tenant is built here.

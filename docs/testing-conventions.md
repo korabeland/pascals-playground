@@ -5,7 +5,7 @@ P1 uses Python 3.11 or later, with standard-library runtime code and pytest for 
 ## Rules
 
 - One command runs the whole suite. It exits with a non-zero code on any failure.
-- Policy tests never use a real model, the real network, the real clock, real Nightshift or Ollama, or Korab's real Hermes state. They use fakes. Kernel and process lifecycle tests necessarily execute real local processes, with bounded OS waits. Their business deadlines and admission readings remain fake. Network denial probes use an unserved loopback address and require an access-denied error, rather than connection refusal; no peer or outside network is used.
+- Policy tests never use a real model, the real network, the real clock, real Nightshift or Ollama, or Korab's real Hermes state. They use fakes, except the staged Pascal contract tests use an explicit loopback HTTP mock peer and real Python monitor timing. No outside network or model is contacted. Kernel and process lifecycle tests necessarily execute real local processes, with bounded OS waits. Their business deadlines and admission readings remain fake. Network denial probes use an unserved loopback address and require an access-denied error, rather than connection refusal; no peer or outside network is used.
 - Tests never read Pascal's personal conversations, memories or vault content, and fixtures never contain them.
 - A test for a named risk must fail if that risk is real. A passing test on an unrelated thing is not coverage. Each safeguard test says which broken behavior it would catch.
 
@@ -19,9 +19,12 @@ playground/
   runner.py          worker process and separate supervisor
   sandbox.py         confined file tools
   fakes.py           fake clock, gateway, checker, tools and host signals
+  transport.py       explicit allow-list and supervisor-owned cancellation
+  pascal/            frozen Pascal adapter with source hashes
 tests/
   conftest.py        shared offline attempt setup
   test_runner.py     policy and public runner behavior
+  test_pascal.py     staged mock transport, activity, cleanup and recovery
   test_records.py    durability, crash recovery and immutability
   test_sandbox.py    real kernel confinement and owned-process cleanup
 ```
@@ -66,7 +69,7 @@ Each rung also gets one broken page per named condition in its acceptance contra
 
 ## Running
 
-- The suite needs no network access and no installed models. If a real browser is needed for checker tests, the suite proves it works on a known-good page first and reports a broken browser as a setup failure, not a test pass.
+- The suite needs no outside network access and no installed models. The Pascal contract tests start only their own loopback mock peer. If a real browser is needed for checker tests, the suite proves it works on a known-good page first and reports a broken browser as a setup failure, not a test pass.
 - Long suites run in the background. Fix the test command in the repository README when P1 chooses it.
 - The full safety suite requires macOS with `/usr/bin/sandbox-exec`. The command fails on other hosts instead of claiming kernel confinement passed. CI uses macOS and runs the same command. Dependencies may be installed during CI setup; the test run itself needs no external access.
 - Run `ruff check playground tests` and `ruff format --check playground tests` before handoff. `pytest==9.0.2` and `ruff==0.15.7` are development dependencies; the runner has no third-party dependencies.

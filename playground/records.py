@@ -114,7 +114,7 @@ class Records:
                 "limits": asdict(spec.limits),
             },
             "local_only_proof": {
-                "mode": "fake-services-only",
+                "mode": "not-yet-admitted",
                 "resolved_models": spec.models,
                 "network_log": [],
                 "tool_policies": [],
@@ -160,6 +160,8 @@ class Records:
             failures = 0
             for (value,) in db.execute("SELECT terminal FROM attempts WHERE terminal IS NOT NULL"):
                 record = json.loads(value)
+                if record["outcome"]["kind"] == "upstream_release_unproven":
+                    raise Stop("upstream_release_unproven", "setup_failure")
                 if record["identity"]["rung"] == spec.rung and record["outcome"]["counts_as_failure"]:
                     failures += 1
             if spec.rung > 0 and failures >= 3:
@@ -223,6 +225,8 @@ class Records:
             elif kind == "elapsed":
                 record["resources"]["elapsed_seconds"] = data
             elif kind == "network_policy":
+                if "mode" in data:
+                    record["local_only_proof"]["mode"] = data["mode"]
                 record["local_only_proof"]["network_log"].append(data)
             elif kind == "tool_started":
                 record["local_only_proof"]["tool_policies"].append(data)
@@ -287,7 +291,13 @@ class Records:
         for attempt_id in ids:
             try:
                 with self.claim(attempt_id):
-                    recovered.append(self.finish(attempt_id, now, "failed", "incomplete_run"))
+                    record = self.read(attempt_id)
+                    staged = record["local_only_proof"]["mode"] == "staged-pascal-mock-only"
+                    # A lost supervisor cannot certify local worker exit or
+                    # upstream release. Preserve uncertainty and fence retries.
+                    unproven = staged and record["resources"]["requests"] > 0
+                    reason = "upstream_release_unproven" if unproven else "incomplete_run"
+                    recovered.append(self.finish(attempt_id, now, "failed", reason))
             except RuntimeError:
                 continue
         return recovered

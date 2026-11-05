@@ -928,19 +928,32 @@ def test_supervisor__gateway_breaks_nonblocking_contract__independent_backstop_t
     assert record["written_grade"]
 
 
-def test_p1__live_transport_selected__refuses_before_any_gateway_call(rig):
+@pytest.mark.parametrize("transport", ["live", "http", "playground-p2-mock-http"])
+def test_p1__live_or_impersonated_transport__refuses_before_any_gateway_call(rig, transport):
     from playground.fakes import FakeGateway
 
     class LiveTransport(FakeGateway):
-        transport = "live"
-
         def identity(self):
             raise AssertionError("P1 must refuse before contacting a live service")
+
+    LiveTransport.transport = transport
 
     record = rig(
         actions=(Request("never"),),
         gateway_factory=lambda clock, spec: LiveTransport(clock, spec.profile_hash, spec.models),
     )
+    assert record["outcome"]["kind"] == "p1_live_gateway_forbidden"
+    assert not events(record, "request")
+
+
+def test_transport__unknown_client_claiming_fake__refuses_before_service_call(rig):
+    class UnknownClient:
+        transport = "fake"
+
+        def identity(self):
+            raise AssertionError("a transport label cannot admit an unknown client")
+
+    record = rig(actions=(Request("never"),), gateway_factory=lambda clock, spec: UnknownClient())
     assert record["outcome"]["kind"] == "p1_live_gateway_forbidden"
     assert not events(record, "request")
 

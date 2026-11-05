@@ -162,9 +162,7 @@ class Guard:
                 raise Stop("awake_not_guaranteed", "setup_failure")
             latest_swap_at = max(m.at, max((t for t, _, _ in self.swaps), default=m.at))
             self.swaps = [
-                (t, v, cause)
-                for t, v, cause in self.swaps
-                if latest_swap_at - t <= SWAP_HISTORY_SECONDS
+                (t, v, cause) for t, v, cause in self.swaps if latest_swap_at - t <= SWAP_HISTORY_SECONDS
             ]
             swap_causes = [
                 (m.cause if m.at >= t else cause)
@@ -173,10 +171,12 @@ class Guard:
                 and (m.swap_gib - v if m.at >= t else v - m.swap_gib) >= 0.5
             ]
             if swap_causes:
-                swap_outcome = "setup_failure" if admission else (
-                    "operational_abort"
-                    if all(cause == "external" for cause in swap_causes)
-                    else "failed"
+                swap_outcome = (
+                    "setup_failure"
+                    if admission
+                    else (
+                        "operational_abort" if all(cause == "external" for cause in swap_causes) else "failed"
+                    )
                 )
                 raise Stop("swap_growth", swap_outcome)
             self.swaps.append((m.at, m.swap_gib, m.cause))
@@ -193,9 +193,7 @@ class Guard:
         else:
             try:
                 approval_age = (
-                    utc_instant(self.clock.now()) - utc_instant(a.approved_at)
-                    if a is not None
-                    else None
+                    utc_instant(self.clock.now()) - utc_instant(a.approved_at) if a is not None else None
                 )
             except (TypeError, ValueError):
                 approval_age = None

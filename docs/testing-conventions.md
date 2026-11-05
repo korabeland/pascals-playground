@@ -1,6 +1,6 @@
 # Test conventions
 
-P1 uses Python 3.11 or later, with standard-library runtime code and pytest for tests. The complete test command is `./scripts/test`. The captain authorized P1 and P2 on 2026-11-04; this implementation is P1 only. These conventions follow the acceptance contracts in `docs/brainstorms/2026-11-03-pascals-playground-p0-amendment.md`.
+P1 uses Python 3.11 or later, with standard-library runtime code and pytest for tests. The complete test command is `./scripts/test`. These conventions follow the acceptance contracts in `docs/brainstorms/2026-11-03-pascals-playground-p0-amendment.md`.
 
 ## Rules
 

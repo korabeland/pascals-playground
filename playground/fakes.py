@@ -17,9 +17,7 @@ class FakeClock:
         self.seconds = 0.0
 
     def now(self):
-        return (utc_instant(self.origin) + timedelta(seconds=self.seconds)).astimezone(
-            self.origin.tzinfo
-        )
+        return (utc_instant(self.origin) + timedelta(seconds=self.seconds)).astimezone(self.origin.tzinfo)
 
     def monotonic(self):
         return self.seconds

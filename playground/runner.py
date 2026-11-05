@@ -262,13 +262,10 @@ def _worker(connection, inherited_lock, inherited_parent, supervisor_pid, spec, 
     def watch_supervisor():
         while not orphan_stop.wait(0.05):
             if os.getppid() != supervisor_pid:
-                # An abrupt parent death loses the durable receipt channel.
-                # Release only this adapter's work, then kill our owned group.
-                services.gateway.activity.unavailable()
                 try:
-                    services.gateway.close()
-                finally:
                     os.killpg(os.getpid(), signal.SIGKILL)
+                except ProcessLookupError:
+                    os.kill(os.getpid(), signal.SIGKILL)
                 return
 
     if services.activity_monitor is not None:
@@ -283,8 +280,10 @@ def _worker(connection, inherited_lock, inherited_parent, supervisor_pid, spec, 
         connection.send(("terminal", (outcome, reason, services.clock.now())))
     finally:
         if services.activity_monitor is not None and os.getppid() != supervisor_pid:
-            services.gateway.activity.unavailable()
-            services.gateway.close()
+            try:
+                os.killpg(os.getpid(), signal.SIGKILL)
+            except ProcessLookupError:
+                os.kill(os.getpid(), signal.SIGKILL)
         orphan_stop.set()
         connection.close()
 

@@ -11,5 +11,8 @@
     "profiles/playground/config.yaml": "2bce7e3812f5b932392eca0762202399a9a8094c911ca25db3297a8ab880f126",
     "profiles/playground/frozen.json": "f8c485d4c97c05c1951e1c39c77d86f0371a07ba9e4064c5aba6e1f1355cae98",
     "profiles/playground/skills/playground-safety/SKILL.md": "c4170cb1f4dfe57bd369e2600ed489d57f2273f9e9e6ed16756c2b5ce6410eb1"
+  },
+  "local_patches": {
+    "integrations/playground/activity.py": "Removed the process-shared lock because a process exit could leave it permanently acquired."
   }
 }

@@ -157,6 +157,8 @@ class Records:
         )
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
+            if self._has_unreleased_staged_request(db, spec.attempt_id):
+                raise Stop("upstream_release_unproven", "setup_failure")
             failures = 0
             for (value,) in db.execute("SELECT terminal FROM attempts WHERE terminal IS NOT NULL"):
                 record = json.loads(value)
@@ -179,10 +181,45 @@ class Records:
         scope = night_key(now) if spec.mode == "night" else spec.attempt_id
         key = "request:" + digest([scope, prompt])
         with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            if self._has_unreleased_staged_request(db, spec.attempt_id):
+                raise Stop("upstream_release_unproven", "setup_failure")
             try:
                 db.execute("INSERT INTO reservations VALUES (?,?)", (key, spec.attempt_id))
             except sqlite3.IntegrityError:
                 raise Stop("duplicate_request") from None
+
+    @staticmethod
+    def _has_unreleased_staged_request(db, excluding_attempt):
+        attempts = db.execute(
+            "SELECT id,terminal FROM attempts WHERE id<>?", (excluding_attempt,)
+        )
+        for attempt_id, terminal in attempts:
+            events = [
+                json.loads(value)
+                for (value,) in db.execute(
+                    "SELECT event FROM events WHERE id=? ORDER BY seq", (attempt_id,)
+                )
+            ]
+            staged = any(
+                event["kind"] == "network_policy"
+                and event["data"].get("mode") == "staged-pascal-mock-only"
+                for event in events
+            )
+            requested = any(event["kind"] == "request" for event in events)
+            released = any(
+                event["kind"] == "transport_cleanup"
+                and event["data"].get("local_complete") is True
+                and event["data"].get("upstream_released") is True
+                for event in events
+            )
+            if staged and requested and not released:
+                return True
+            if terminal is not None:
+                record = json.loads(terminal)
+                if record["outcome"]["kind"] == "upstream_release_unproven":
+                    return True
+        return False
 
     def event(self, attempt_id, kind, data, now=None, elapsed=None):
         event = {"kind": kind, "data": data}

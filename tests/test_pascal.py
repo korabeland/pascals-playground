@@ -22,7 +22,8 @@ import pytest
 
 from playground.contracts import Approval, Limits, Request, Spec, Tool
 from playground.fakes import FakeChecker, FakeGateway, FakeHost, FakeTools
-from playground.pascal.activity import MacIdle
+from playground.gates import Stop
+from playground.pascal.activity import Activity, MacIdle
 from playground.pascal.integration import StagedIntegration
 from playground.pascal.profile import Profile
 from playground.records import Records
@@ -148,6 +149,11 @@ class Peer:
 
 def events(record, kind):
     return [e["data"] for e in record["log"] if e["kind"] == kind]
+
+
+def hold_activity_update(activity, entered):
+    activity._close = lambda _: (entered.set(), time.sleep(10))
+    activity.idle_sample(0)
 
 
 @pytest.fixture
@@ -299,6 +305,27 @@ def test_pascal__worker_dies_with_request__supervisor_releases_and_finalizes(sta
     assert store.recover(services.clock.now()) == []
 
 
+def test_pascal__activity_reader_survives_dead_writer():
+    activity = Activity()
+    ctx = multiprocessing.get_context("fork")
+    entered = ctx.Event()
+    writer = ctx.Process(target=hold_activity_update, args=(activity, entered))
+    writer.start()
+    try:
+        assert entered.wait(2)
+        writer.kill()
+        writer.join(2)
+        assert not writer.is_alive()
+        started = time.monotonic()
+        state = activity.state()
+        assert time.monotonic() - started < 0.1
+        assert state[0] is True
+    finally:
+        if writer.is_alive():
+            writer.kill()
+            writer.join(2)
+
+
 def test_pascal__supervisor_lost__recovery_finalizes_without_inventing_release(staged):
     spec, services, store, integration, peer = staged
     ctx = multiprocessing.get_context("fork")
@@ -316,12 +343,25 @@ def test_pascal__supervisor_lost__recovery_finalizes_without_inventing_release(s
         owner.kill()
         owner.join(2)
         assert owner.exitcode == -signal.SIGKILL
-        assert peer.released.wait(2)
-        assert peer.release_at - started <= 2
+        assert peer.released.wait(0.1) is False
+        assert time.monotonic() - started <= 2
     finally:
         if owner.is_alive():
             owner.kill()
             owner.join(2)
+    retry = replace(spec, attempt_id="pre-recovery-retry")
+    with pytest.raises(Stop, match="upstream_release_unproven"):
+        store.reserve_request(retry, services.clock.now(), "must remain fenced")
+    retry_services = Services(
+        services.clock,
+        FakeHost(services.clock),
+        FakeGateway(services.clock, spec.profile_hash, spec.models),
+        FakeTools(services.clock),
+        FakeChecker(),
+    )
+    refused = run_attempt(retry, (Request("must remain fenced"),), retry_services, store)
+    assert refused["outcome"]["kind"] == "upstream_release_unproven"
+    assert events(refused, "request") == []
     recovered = store.recover(services.clock.now())
     assert len(recovered) == 1
     assert recovered[0]["outcome"]["kind"] == "upstream_release_unproven"

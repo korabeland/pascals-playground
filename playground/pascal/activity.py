@@ -18,7 +18,6 @@ from dataclasses import replace
 class Activity:
     def __init__(self):
         ctx = multiprocessing.get_context("fork")
-        self.lock = ctx.RLock()
         self.closed = ctx.RawValue("b", False)
         self.known = ctx.RawValue("b", False)
         self.sample_at = ctx.RawValue("d", 0)
@@ -26,14 +25,13 @@ class Activity:
 
     def idle_sample(self, seconds, *, now=None):
         now = time.monotonic() if now is None else now
-        with self.lock:
-            if not math.isfinite(seconds) or seconds < 0 or not math.isfinite(now):
-                self.closed.value = True
-                self.known.value = False
-                return
-            self.known.value, self.sample_at.value = True, now
-            if seconds <= 2:
-                self._close(now - seconds)
+        if not math.isfinite(seconds) or seconds < 0 or not math.isfinite(now):
+            self.closed.value = True
+            self.known.value = False
+            return
+        self.known.value, self.sample_at.value = True, now
+        if seconds <= 2:
+            self._close(now - seconds)
 
     def _close(self, at):
         if not self.closed.value:
@@ -41,12 +39,10 @@ class Activity:
         self.closed.value = True
 
     def human_signal(self, *, now=None):
-        with self.lock:
-            self._close(time.monotonic() if now is None else now)
+        self._close(time.monotonic() if now is None else now)
 
     def unavailable(self):
-        with self.lock:
-            self.closed.value, self.known.value = True, False
+        self.closed.value, self.known.value = True, False
 
     def before_human_turn(self, dispatch, *args, **kwargs):
         """Always dispatch the caller's original work, even if signalling fails."""
@@ -58,19 +54,14 @@ class Activity:
 
     def state(self, now=None):
         now = time.monotonic() if now is None else now
-        with self.lock:
-            known = bool(self.known.value and 0 <= now - self.sample_at.value <= 0.5)
-            return known, bool(self.closed.value), self.signal_at.value
+        known = bool(self.known.value and 0 <= now - self.sample_at.value <= 0.5)
+        return known, bool(self.closed.value), self.signal_at.value
 
     def admit(self, start):
-        # Start must only enqueue work. Never hold this lock for network I/O.
-        with self.lock:
-            known, closed, _ = self.state()
-            if not known or closed:
-                raise RuntimeError(
-                    "captain activity or unknown signal closes Playground"
-                )
-            return start()
+        known, closed, _ = self.state()
+        if not known or closed:
+            raise RuntimeError("captain activity or unknown signal closes Playground")
+        return start()
 
 
 class PriorityHost:

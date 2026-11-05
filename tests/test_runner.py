@@ -10,6 +10,7 @@ from datetime import timedelta
 import pytest
 
 from playground.contracts import Limits, Reading, Reply, Request, Tool
+from playground.fakes import FakeClock
 
 
 def events(record, kind):
@@ -789,6 +790,102 @@ def test_night__daylight_saving_repeated_hour__same_night_reservation(rig):
     second = datetime(2026, 11, 1, 6, 30, tzinfo=timezone.utc)
     assert rig(mode="night", at=first)["outcome"]["status"] == "passed"
     assert rig(mode="night", at=second, attempt_id="fold")["outcome"]["kind"] == "night_used"
+
+
+def test_daylight_saving__spring_window_uses_elapsed_instants(rig):
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    eastern = ZoneInfo("America/New_York")
+    start = datetime(2027, 3, 14, 1, 30, tzinfo=eastern)
+    end = datetime(2027, 3, 14, 4, 0, tzinfo=eastern)
+    record = rig(
+        mode="night",
+        at=start,
+        limits=Limits(elapsed_seconds=7200),
+        spec_changes={"window_end": end},
+    )
+    assert record["outcome"]["kind"] == "insufficient_window"
+    assert record["outcome"]["status"] == "setup_failure"
+
+
+def test_daylight_saving__fold_window_order_uses_elapsed_instants(rig):
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    eastern = ZoneInfo("America/New_York")
+    start = datetime(2026, 11, 1, 1, 30, tzinfo=eastern, fold=1)
+    end = datetime(2026, 11, 1, 1, 45, tzinfo=eastern, fold=0)
+    with pytest.raises(ValueError, match="empty window"):
+        rig(mode="night", at=start, spec_changes={"window_end": end})
+
+
+def test_daylight_saving__fold_window_membership_and_fake_clock_advance(rig):
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    from playground.fakes import FakeTools
+
+    eastern = ZoneInfo("America/New_York")
+    start = datetime(2026, 11, 1, 1, 30, tzinfo=eastern, fold=0)
+    end = datetime(2026, 11, 1, 1, 45, tzinfo=eastern, fold=1)
+
+    class FoldCrossingTools(FakeTools):
+        def setup(self):
+            self.clock.sleep(1800)
+            return super().setup()
+
+    record = rig(
+        mode="night",
+        at=start,
+        limits=Limits(elapsed_seconds=2400),
+        spec_changes={"window_end": end},
+        tools_factory=lambda clock: FoldCrossingTools(clock),
+    )
+    assert record["outcome"]["status"] == "passed"
+    assert record["time"]["end"]["eastern"].startswith("2026-11-01T01:00:00-05:00")
+
+
+def test_daylight_saving__approval_age_uses_elapsed_instants(rig):
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    eastern = ZoneInfo("America/New_York")
+    now = datetime(2026, 11, 1, 1, 10, tzinfo=eastern, fold=1)
+    approved = datetime(2026, 11, 1, 1, 0, tzinfo=eastern, fold=0)
+    record = rig(at=now, approval_changes={"approved_at": approved})
+    assert record["outcome"]["kind"] == "approval_invalid"
+
+
+@pytest.mark.parametrize(
+    "origin,seconds,expected",
+    [
+        ((2027, 3, 14, 1, 30, 0), 3600, (2027, 3, 14, 3, 30, 0, 0)),
+        ((2026, 11, 1, 1, 30, 0), 3600, (2026, 11, 1, 1, 30, 0, 1)),
+    ],
+)
+def test_fake_clock__sleep_uses_elapsed_seconds_across_dst(origin, seconds, expected):
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    eastern = ZoneInfo("America/New_York")
+    clock = FakeClock(datetime(*origin, tzinfo=eastern))
+    clock.sleep(seconds)
+    now = clock.now()
+    assert (now.year, now.month, now.day, now.hour, now.minute, now.second, now.fold) == expected
+
+
+def test_fake_clock__rejects_naive_origin():
+    from datetime import datetime
+
+    with pytest.raises(ValueError, match="timezone aware"):
+        FakeClock(datetime(2026, 11, 4, 15))
+
+
+def test_spec__rejects_naive_window_timestamp(rig):
+    from datetime import datetime
+
+    with pytest.raises(ValueError, match="timezone aware"):
+        rig(spec_changes={"window_start": datetime(2026, 11, 4, 15)})
 
 
 def test_crash__after_time_advanced__finalizer_preserves_elapsed_and_end_time(rig):

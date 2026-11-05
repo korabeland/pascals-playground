@@ -6,7 +6,7 @@ import hashlib
 import json
 import math
 from dataclasses import asdict, dataclass, field
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Protocol
 
 
@@ -14,6 +14,12 @@ def digest(value) -> str:
     return hashlib.sha256(
         json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
     ).hexdigest()
+
+
+def utc_instant(value: datetime) -> datetime:
+    if not isinstance(value, datetime) or value.tzinfo is None or value.utcoffset() is None:
+        raise ValueError("timestamps must be timezone aware")
+    return value.astimezone(timezone.utc)
 
 
 @dataclass(frozen=True)
@@ -79,9 +85,7 @@ class Spec:
             raise ValueError("identity, configuration hash and models are required")
         if any(not tag or not sha for tag, sha in self.models):
             raise ValueError("models require resolved tags and digests")
-        if any(d.tzinfo is None for d in (self.window_start, self.window_end)):
-            raise ValueError("window timestamps must be timezone aware")
-        if self.window_end <= self.window_start:
+        if utc_instant(self.window_end) <= utc_instant(self.window_start):
             raise ValueError("empty window")
         self.limits.validate(self.mode)
 

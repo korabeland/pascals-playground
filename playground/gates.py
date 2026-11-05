@@ -7,7 +7,7 @@ import threading
 from datetime import timedelta, timezone
 from zoneinfo import ZoneInfo
 
-from .contracts import Spec
+from .contracts import Spec, utc_instant
 
 EASTERN = ZoneInfo("America/New_York")
 RESERVE_GIB = 4
@@ -70,7 +70,10 @@ class Guard:
             raise Stop(self.lease.reason, "operational_abort")
         if mono - self.started >= self.spec.limits.elapsed_seconds - CLEANUP_SECONDS:
             raise Stop("elapsed_limit")
-        if not self.spec.window_start <= now < self.spec.window_end:
+        now_utc = utc_instant(now)
+        window_start_utc = utc_instant(self.spec.window_start)
+        window_end_utc = utc_instant(self.spec.window_end)
+        if not window_start_utc <= now_utc < window_end_utc:
             raise Stop("window_closed", "setup_failure" if admission else "operational_abort")
         local = now.astimezone(EASTERN)
         minutes = local.hour * 60 + local.minute + local.second / 60
@@ -125,7 +128,7 @@ class Guard:
                 cutoff += timedelta(days=1)
             remaining = min(
                 (cutoff.astimezone(timezone.utc) - now.astimezone(timezone.utc)).total_seconds(),
-                (self.spec.window_end - now).total_seconds(),
+                (window_end_utc - now_utc).total_seconds(),
             )
             if remaining < self.spec.limits.elapsed_seconds:
                 raise Stop("insufficient_window", "setup_failure")
@@ -187,12 +190,21 @@ class Guard:
         if self.spec.mode == "night":
             if not self.spec.admission_reference:
                 raise Stop("missing_night_admission", "setup_failure")
-        elif (
-            a is None
-            or a.actor != "captain"
-            or not a.reference
-            or a.approved_at.tzinfo is None
-            or not 0 <= (self.clock.now() - a.approved_at).total_seconds() < 900
-            or a.binding != self.spec.binding()
-        ):
-            raise Stop("approval_invalid", "setup_failure")
+        else:
+            try:
+                approval_age = (
+                    utc_instant(self.clock.now()) - utc_instant(a.approved_at)
+                    if a is not None
+                    else None
+                )
+            except (TypeError, ValueError):
+                approval_age = None
+            if (
+                a is None
+                or a.actor != "captain"
+                or not a.reference
+                or approval_age is None
+                or not 0 <= approval_age.total_seconds() < 900
+                or a.binding != self.spec.binding()
+            ):
+                raise Stop("approval_invalid", "setup_failure")

@@ -7,16 +7,19 @@ import signal
 from dataclasses import replace
 from datetime import datetime, timedelta
 
-from .contracts import Priority, Reading, Reply
+from .contracts import Priority, Reading, Reply, utc_instant
 
 
 class FakeClock:
     def __init__(self, now: datetime):
+        utc_instant(now)
         self.origin = now
         self.seconds = 0.0
 
     def now(self):
-        return self.origin + timedelta(seconds=self.seconds)
+        return (utc_instant(self.origin) + timedelta(seconds=self.seconds)).astimezone(
+            self.origin.tzinfo
+        )
 
     def monotonic(self):
         return self.seconds

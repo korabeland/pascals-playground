@@ -100,22 +100,52 @@ def test_approval__restart_with_same_reference__requires_fresh_approval(rig):
         rig.store.reserve(replace(first, attempt_id="restart"), rig.now)
 
 
-def test_night_retry__same_failed_inputs__requires_new_correction(rig):
-    first = spec(rig.now, "failed-night")
-    first = replace(first, approval=Approval("rung-approval", rig.now, "captain", "rung-binding"))
+@pytest.mark.parametrize("predecessor_mode,legacy", [("day", False), ("night", True)])
+def test_night_retry__same_rung_history__requires_new_correction(rig, predecessor_mode, legacy):
+    first = spec(rig.now, "failed-predecessor")
+    first = replace(
+        first,
+        mode=predecessor_mode,
+        approval=Approval("rung-approval", rig.now, "captain", "rung-binding"),
+    )
     rig.store.start(first, rig.now)
     rig.store.finish(first.attempt_id, rig.now, "failed", "synthetic_failure")
+    if legacy:
+        from playground.records import encode
+
+        old = rig.store.read(first.attempt_id)
+        old["identity"]["attempt_id"] = "older-night-format"
+        old["brief_and_inputs"].pop("previous_errors")
+        with rig.store.connect() as db:
+            db.execute(
+                "INSERT INTO attempts(id,start,terminal) VALUES (?,?,?)",
+                ("older-night-format", encode(old), encode(old)),
+            )
 
     retry_at = rig.now + timedelta(days=1)
     repeated = replace(
         first,
-        attempt_id="repeated-night",
+        attempt_id="repeated-after-failure",
+        mode="night",
         window_start=retry_at,
         window_end=retry_at + timedelta(hours=3),
     )
     rig.store.start(repeated, retry_at)
     with pytest.raises(Stop, match="retry_correction_required"):
         rig.store.reserve(repeated, retry_at)
+
+
+def test_night_retry__same_night_reservation_precedes_correction(rig):
+    first = spec(rig.now, "failed-night")
+    first = replace(first, approval=Approval("rung-approval", rig.now, "captain", "rung-binding"))
+    rig.store.start(first, rig.now)
+    rig.store.reserve(first, rig.now)
+    rig.store.finish(first.attempt_id, rig.now, "failed", "synthetic_failure")
+
+    repeated = replace(first, attempt_id="same-night-restart")
+    rig.store.start(repeated, rig.now)
+    with pytest.raises(Stop, match="night_used"):
+        rig.store.reserve(repeated, rig.now)
 
 
 def test_night_retry__changed_feedback__reuses_rung_approval(rig):

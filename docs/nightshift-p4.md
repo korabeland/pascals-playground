@@ -17,10 +17,10 @@ nightly window, so an unchanged approved rung can be retried on a later night
 without another per-run approval. Changed work inputs invalidate the approval.
 The runner's private transactional reservation permits one attempt per Eastern
 night, including rung zero and failed or interrupted attempts. Setup failures
-before reservation do not consume an attempt. After a failed attempt, a retry
-of the same approved rung needs non-empty `previous_errors` that differ from the
-last failed attempt. Repeating the same inputs is refused. A Nightshift retry
-cannot bypass the reservation.
+before reservation do not consume an attempt. After any failed attempt at a
+rung, a night retry of that rung needs non-empty `previous_errors` that differ
+from the last failed attempt, whether that attempt ran by day or night. Repeating
+the same inputs is refused. A Nightshift retry cannot bypass the reservation.
 
 The injected schedule reader must provide fresh, complete occupancy observations
 for Hermes cron, Perian spine, launchd and Nightshift. Missing owners, unknown or

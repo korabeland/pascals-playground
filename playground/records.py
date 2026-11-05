@@ -105,9 +105,6 @@ class Records:
                 "day": asdict(spec.approval) if spec.approval else None,
                 "nightshift": spec.admission_reference,
                 "binding": spec.binding(),
-                "nightshift_rung_binding": (
-                    spec.approval.binding if spec.mode == "night" and spec.approval else None
-                ),
             },
             "model_and_profile": {
                 "profile": spec.profile,
@@ -152,11 +149,18 @@ class Records:
             db.execute("INSERT INTO attempts(id,start) VALUES (?,?)", (spec.attempt_id, encode(record)))
 
     def reserve(self, spec, now):
-        keys = ["approval:" + spec.approval.reference] if spec.mode == "day" else ["night:" + night_key(now)]
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
             if self._has_unreleased_staged_request(db, spec.attempt_id):
                 raise Stop("upstream_release_unproven", "setup_failure")
+            if spec.mode == "night":
+                try:
+                    db.execute(
+                        "INSERT INTO reservations VALUES (?,?)",
+                        ("night:" + night_key(now), spec.attempt_id),
+                    )
+                except sqlite3.IntegrityError:
+                    raise Stop("night_used", "setup_failure") from None
             failures = 0
             failed_retries = []
             for (value,) in db.execute("SELECT terminal FROM attempts WHERE terminal IS NOT NULL"):
@@ -169,27 +173,23 @@ class Records:
                     failures += 1
                 if (
                     spec.mode == "night"
-                    and record["identity"]["mode"] == "night"
                     and record["identity"]["rung"] == spec.rung
                     and record["outcome"]["status"] == "failed"
-                    and record["approval"].get("nightshift_rung_binding")
-                    == (spec.approval.binding if spec.approval else None)
                 ):
                     failed_retries.append(record)
             if failed_retries:
                 previous = max(failed_retries, key=lambda item: item["time"]["end"]["utc"])
-                previous_errors = previous["brief_and_inputs"]["previous_errors"]
+                previous_errors = previous["brief_and_inputs"].get("previous_errors", [])
                 if not spec.previous_errors or list(spec.previous_errors) == previous_errors:
                     raise Stop("retry_correction_required", "setup_failure")
             if spec.rung > 0 and failures >= 3:
                 raise Stop("rung_paused", "setup_failure")
-            for key in keys:
+            if spec.mode == "day":
+                keys = ["approval:" + spec.approval.reference]
                 try:
-                    db.execute("INSERT INTO reservations VALUES (?,?)", (key, spec.attempt_id))
+                    db.execute("INSERT INTO reservations VALUES (?,?)", (keys[0], spec.attempt_id))
                 except sqlite3.IntegrityError:
-                    raise Stop(
-                        "approval_used" if spec.mode == "day" else "night_used", "setup_failure"
-                    ) from None
+                    raise Stop("approval_used", "setup_failure") from None
 
     def reserve_request(self, spec, now, prompt):
         # Night fingerprint persists across crashes and unscored practice attempts.

@@ -28,11 +28,11 @@ The fake-service tests prove cancellation acknowledgement within two seconds of 
 
 Night admission is restricted to 22:00 through 06:00 Eastern, with a 120-minute maximum including cleanup. Day admission starts at 07:15, after both standup and night handback, and reserves enough time to finish before 21:30. Daytime caps cannot exceed 20 minutes. UTC timestamps and the `America/New_York` zone handle daylight saving; the repeated autumn hour belongs to the same night.
 
-A daytime approval names the captain, approval ID and time. It covers the brief, profile and model digests, all settings, shelf and skill hashes, previous errors, limits and exact window. It expires after 15 unused minutes. State and approval are checked again immediately before work starts. A persistent reservation makes the approval single-use even after a crash. A restart needs a new approval. All night attempts, including rung zero, reserve one slot per Eastern night. Setup failure before work does not consume that slot.
+A daytime approval names the captain, approval ID and time. It covers the brief, profile and model digests, all settings, shelf and skill hashes, previous errors, limits and exact window. It expires after 15 unused minutes. State and approval are checked again immediately before work starts. A persistent reservation makes the approval single-use even after a crash. A restart needs a new approval. P4's Nightshift reservation and retry rules are documented in [docs/nightshift-p4.md](nightshift-p4.md).
 
 Default caps are 16 requests, 64 tool calls, 2,048 reply tokens, 120 seconds per request and 30 seconds per tool. Each record stores the effective caps. Work stops two seconds before the total elapsed cap to leave room for cancellation. Cleanup is included in the measured total, and the supervisor has an OS-time backstop if an adapter violates the nonblocking interface. These are offline defaults, not authority to deploy a profile with those settings.
 
-Duplicate prompts are fenced durably for a night. A crashed practice attempt also consumes that night’s attempt slot; it cannot restart that night. Duplicate or foreign response IDs fail. Reply truncation has its own `cut_off` outcome, separate from other reply-limit failures.
+Duplicate or foreign response IDs fail. Reply truncation has its own `cut_off` outcome, separate from other reply-limit failures. P4's rung retry rules are documented in [docs/nightshift-p4.md](nightshift-p4.md).
 
 ## Tools and outside access
 
@@ -62,4 +62,4 @@ Read-only inspection covered Nightshift's admission and workledger, the evals ca
 
 `./scripts/test` runs the full offline suite on macOS. Lint and formatting checks are documented in the README. The suite covers start-before-model ordering, crash/kill recovery, immutable closure, admission, every resource cap, approval and digest drift, duplicate fencing, priority, two-second fake cancellation, daylight saving and real tool isolation. CI runs the same suite on macOS; no test loads or calls a model.
 
-The staged P2 transport and activity wiring are tested against mocks. A live peer, live memory attribution, installation of the captain hook and approved automatic recovery remain prerequisites for any live use. P3 and later remain outside this change. No later checker, theme, site or Nightshift tenant is built here.
+The staged P2 transport and activity wiring are tested against mocks. A live peer, live memory attribution, installation of the captain hook and approved automatic recovery remain prerequisites for any live use. P3 and P5 through P7 remain outside this change. P4's build-only Nightshift tenant is documented in [docs/nightshift-p4.md](nightshift-p4.md). No later checker, theme or site is built here.

@@ -169,7 +169,9 @@ def test_tenant__rung_approval_reused_next_night__changed_inputs_refused(tenant_
         with pytest.raises(ValueError, match="captain-approved"):
             Tenant(clock, later.host, later.rules, later.schedule, replace(reused, **change), peak_gib=2)
     feedback_retry = replace(reused, previous_errors=("correct the parser boundary",))
-    Tenant(clock, later.host, later.rules, later.schedule, feedback_retry, peak_gib=2).prepare(["/usr/bin/false"])
+    Tenant(clock, later.host, later.rules, later.schedule, feedback_retry, peak_gib=2).prepare(
+        ["/usr/bin/false"]
+    )
     assert reused.window_start == first.spec.window_start + timedelta(days=1)
 
 

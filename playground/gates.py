@@ -157,18 +157,27 @@ class Guard:
             awake_remaining = m.awake_seconds - (mono - m.at)
             if admission and awake_remaining < self.spec.limits.elapsed_seconds:
                 raise Stop("awake_not_guaranteed", "setup_failure")
-            latest_swap_at = max(m.at, max((t for t, _ in self.swaps), default=m.at))
+            latest_swap_at = max(m.at, max((t for t, _, _ in self.swaps), default=m.at))
             self.swaps = [
-                (t, v) for t, v in self.swaps if latest_swap_at - t <= SWAP_HISTORY_SECONDS
+                (t, v, cause)
+                for t, v, cause in self.swaps
+                if latest_swap_at - t <= SWAP_HISTORY_SECONDS
             ]
-            if any(
-                abs(m.at - t) <= SWAP_WINDOW_SECONDS
+            swap_causes = [
+                (m.cause if m.at > t else cause)
+                for t, v, cause in self.swaps
+                if abs(m.at - t) <= SWAP_WINDOW_SECONDS
                 and m.at != t
                 and (m.swap_gib - v if m.at > t else v - m.swap_gib) >= 0.5
-                for t, v in self.swaps
-            ):
-                raise Stop("swap_growth", outcome)
-            self.swaps.append((m.at, m.swap_gib))
+            ]
+            if swap_causes:
+                swap_outcome = (
+                    "operational_abort"
+                    if all(cause == "external" for cause in swap_causes)
+                    else "failed"
+                )
+                raise Stop("swap_growth", swap_outcome)
+            self.swaps.append((m.at, m.swap_gib, m.cause))
 
         if sampled:
             if self.gateway.identity() != (self.spec.profile_hash, self.spec.models):

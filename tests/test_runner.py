@@ -623,6 +623,48 @@ def test_swap__delayed_reading__checks_pairs_in_both_time_directions(rig, measur
     assert events(record, "cancellation")[-1]["request_ack"] is True
 
 
+@pytest.mark.parametrize(
+    "measurements,expected",
+    [
+        (((0, 0.1, "unknown"), (2, 0.5, "self"), (1, 0, "external")), "failed"),
+        (((0, 0.1, "self"), (2, 0.5, "external"), (1, 0, "self")), "operational_abort"),
+        (
+            (
+                (0, 0.2, "unknown"),
+                (2, 0.5, "external"),
+                (4, 0.6, "self"),
+                (1, 0, "external"),
+            ),
+            "failed",
+        ),
+    ],
+)
+def test_swap__delayed_growth__uses_later_endpoint_cause(rig, measurements, expected):
+    from playground.fakes import FakeHost
+
+    class AttributedDelayedSwapHost(FakeHost):
+        def memory(self):
+            now = self.clock.monotonic()
+            sample = measurements[0]
+            for received_at, candidate in zip((0, 2, 4, 6), measurements):
+                if now >= received_at:
+                    sample = candidate
+            measurement_at, swap_gib, cause = sample
+            return Reading(measurement_at, 20, swap_gib, cause=cause)
+
+    record = rig(
+        actions=(Request("wait for attributed delayed swap measurement"),),
+        host_factory=lambda clock, memory, priority: AttributedDelayedSwapHost(
+            clock, memory, priority
+        ),
+        modes=("stall",),
+    )
+    assert record["outcome"]["kind"] == "swap_growth"
+    assert record["outcome"]["status"] == expected
+    assert record["outcome"]["counts_as_failure"] is (expected == "failed")
+    assert events(record, "cancellation")[-1]["request_ack"] is True
+
+
 @pytest.mark.parametrize("awake_seconds,expected", [(1200, "setup_failure"), (1202, "passed")])
 def test_admission__initial_awake_guarantee__subtracts_reading_age(rig, awake_seconds, expected):
     from playground.fakes import FakeHost

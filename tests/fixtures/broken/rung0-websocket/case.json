@@ -1,0 +1,9 @@
+{
+  "rung": 0,
+  "finding": "C3.unapproved_request",
+  "change": {
+    "file": "scene.js",
+    "from": "window.playgroundTest.reset();",
+    "to": "window.playgroundTest.reset();try{new WebSocket('wss://outside.invalid/probe');}catch{}"
+  }
+}

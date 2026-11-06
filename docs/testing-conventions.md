@@ -29,7 +29,7 @@ tests/
   test_sandbox.py    real kernel confinement and owned-process cleanup
 ```
 
-Future checker tests and page fixtures will use `tests/checker/`, `tests/fixtures/known-good/` and `tests/fixtures/broken/`. P1 creates none of those pages or checkers. The fakes power the runner safety tests, so they live in the runtime package rather than being duplicated under tests.
+P3 checker tests and page fixtures use `tests/checker/`, `tests/fixtures/known-good/` and `tests/fixtures/broken/`. Broken fixtures contain an exact expected finding and one deterministic edit to a known-good page. The materializer refuses ambiguous edits. The fakes power the runner safety tests, so they live in the runtime package rather than being duplicated under tests.
 
 ## Naming
 
@@ -73,3 +73,11 @@ Each rung also gets one broken page per named condition in its acceptance contra
 - Long suites run in the background. Fix the test command in the repository README when P1 chooses it.
 - The full safety suite requires macOS with `/usr/bin/sandbox-exec`. The command fails on other hosts instead of claiming kernel confinement passed. CI uses macOS and runs the same command. Dependencies may be installed during CI setup; the test run itself needs no external access.
 - Run `ruff check playground tests` and `ruff format --check playground tests` before handoff. `pytest==9.0.2` and `ruff==0.15.7` are development dependencies; the runner has no third-party dependencies.
+
+## P3 local browser host
+
+The full command remains `./scripts/test`. Configure `PLAYGROUND_BROWSER_CONFIG` with an explicit private JSON file containing absolute `node`, `playwright` and `chromium` paths for the existing approved host. No test installs or downloads a browser. `PLAYGROUND_PROOF_ROOT` can retain private calibration results and reduced screenshots in an explicit scratch directory.
+
+When the host is not configured, the browser group is explicitly skipped as requiring the local host. The ordinary non-browser safety tests still run in hosted Mac CI. The existing Nightshift checkout proof remains separately opt-in. CI green does not establish browser coverage. A configured but broken or changed host fails readiness; the suite does not silently skip that failure. The local suite must discriminate the known-good and one-defect fixtures before checker use.
+
+P3's fixture suite advances both the explicit simulation clock and native browser timers. It covers late console/page errors and blocked requests, controller loss, browser cleanup and limit sampling during a long check. Host, shelf, parent provenance and round-result hashes remain part of the private evidence. See [checker-p3.md](checker-p3.md).

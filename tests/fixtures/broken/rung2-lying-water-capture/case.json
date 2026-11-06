@@ -1,0 +1,9 @@
+{
+  "rung": 2,
+  "finding": "R2f.water_palette_or_animation",
+  "change": {
+    "file": "scene.js",
+    "from": "\nrender();\n",
+    "to": "\nlet isolatedByPage=false;\nconst actualFillRect=ctx.fillRect.bind(ctx),actualCapture=window.playgroundTest.captureWater;\nctx.fillRect=(x,y,w,h)=>{if(!isolatedByPage){const i=((x/10+y/10+waterPhase)%17+17)%17;ctx.fillStyle=`rgb(${i*10},${30+i},80)`;}actualFillRect(x,y,w,h);};\nwindow.playgroundTest.captureWater=flag=>{isolatedByPage=flag;waterPhase=undefined;actualCapture(flag);};\nrender();\n"
+  }
+}

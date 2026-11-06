@@ -1,0 +1,9 @@
+{
+  "rung": 2,
+  "finding": "render.lying_position",
+  "change": {
+    "file": "scene.js",
+    "from": "e.style.transform=`translate(${512+3*b.position[0]}px,${384-3*b.position[1]}px)`;",
+    "to": "e.style.transform=`translate(${512+3*(b.position[0]+0.001)}px,${384-3*b.position[1]}px)`;"
+  }
+}

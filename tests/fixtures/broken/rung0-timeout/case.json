@@ -1,0 +1,10 @@
+{
+  "rung": 0,
+  "finding": "C2.timeout",
+  "timeout": true,
+  "change": {
+    "file": "index.html",
+    "from": "</head>",
+    "to": "<link rel=\"stylesheet\" href=\"/timeout.hold\"></head>"
+  }
+}

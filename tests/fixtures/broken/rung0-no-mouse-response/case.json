@@ -1,0 +1,9 @@
+{
+  "rung": 0,
+  "finding": "C6.no_mouse_response",
+  "change": {
+    "file": "scene.js",
+    "from": "x=event.clientX",
+    "to": "x=x"
+  }
+}

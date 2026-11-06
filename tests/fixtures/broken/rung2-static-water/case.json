@@ -1,0 +1,9 @@
+{
+  "rung": 2,
+  "finding": "R2f.water_palette_or_animation",
+  "change": {
+    "file": "scene.js",
+    "from": "Math.floor(s.time*3)",
+    "to": "0"
+  }
+}

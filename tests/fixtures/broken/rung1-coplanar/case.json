@@ -1,0 +1,9 @@
+{
+  "rung": 1,
+  "finding": "R1c.coplanar",
+  "change": {
+    "file": "scene.js",
+    "from": "(col%2)*8+row%3",
+    "to": "0"
+  }
+}

@@ -1,0 +1,9 @@
+{
+  "rung": 0,
+  "finding": "C2.console_or_page_error",
+  "change": {
+    "file": "scene.js",
+    "from": "window.playgroundTest.reset();",
+    "to": "window.playgroundTest.reset();console.error('deliberate console error');"
+  }
+}

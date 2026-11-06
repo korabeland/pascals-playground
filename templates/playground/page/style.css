@@ -1,0 +1,5 @@
+html,body { margin:0; width:100%; height:100%; overflow:hidden; background:#000; color:#eee; font-family:monospace; }
+main { position:absolute; top:1.5rem; left:2rem; pointer-events:none; }
+h1 { margin:0; font-size:1.4rem; }
+p { color:#b4c5ca; }
+canvas { display:block; }

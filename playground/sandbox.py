@@ -1,7 +1,7 @@
 """A deliberately small build tool surface, confined by macOS Seatbelt.
 
 No shell, arbitrary executable, package installer, research fetcher or evaluator
-is exposed. Shelf/browser execution belongs to later phases.
+is exposed. A frozen optional shelf permits reads only; browser execution is checker-owned.
 """
 
 from __future__ import annotations
@@ -49,7 +49,7 @@ def runtime_executable() -> Path:
     return framework if framework.is_file() else Path(sys.executable).resolve()
 
 
-def policy(workspace: Path, executable: Path) -> str:
+def policy(workspace: Path, executable: Path, shelf: Path | None = None) -> str:
     workspace, executable = workspace.resolve(), executable.resolve()
     # No user home, configuration directory, records or repository is readable.
     runtime = {
@@ -60,12 +60,13 @@ def policy(workspace: Path, executable: Path) -> str:
         Path(sys.base_prefix).resolve() / "Python",
     }  # Framework builds' shared runtime.
     reads = " ".join(f"(subpath {json.dumps(str(p))})" for p in sorted(runtime))
+    shelf_read = f"(subpath {json.dumps(str(shelf))})" if shelf else ""
     return f"""(version 1)
 (deny default)
 (allow process-exec (literal {json.dumps(str(executable))}))
 (allow sysctl-read)
 (allow file-read* {reads} (literal "/") (literal {json.dumps(str(executable))})
-    (subpath {json.dumps(str(workspace))}) (literal "/dev/null") (literal "/dev/urandom"))
+    (subpath {json.dumps(str(workspace))}) {shelf_read} (literal "/dev/null") (literal "/dev/urandom"))
 (allow file-write* (subpath {json.dumps(str(workspace))}) (literal "/dev/null"))
 (deny network*)
 """
@@ -74,7 +75,7 @@ def policy(workspace: Path, executable: Path) -> str:
 class FileTools:
     """Only data file operations run in the sandbox. Calls are polled by the guard."""
 
-    def __init__(self, workspace: Path):
+    def __init__(self, workspace: Path, shelf=None):
         workspace = Path(workspace)
         if workspace.is_symlink():
             raise ValueError("workspace itself must not be a symlink")
@@ -85,11 +86,16 @@ class FileTools:
         if self.workspace.exists() and any(self.workspace.iterdir()):
             raise ValueError("each attempt requires a new, empty tool workspace")
         self.workspace.mkdir(mode=0o700, parents=True, exist_ok=True)
+        self.shelf = shelf
+        if shelf is not None:
+            shelf.verify()
+            if shelf.root.is_relative_to(self.workspace):
+                raise ValueError("shelf must be outside writable attempts")
         self.process = None
         self.output = None
         self._ready = False
         self._executable = runtime_executable()
-        self._policy = policy(self.workspace, self._executable)
+        self._policy = policy(self.workspace, self._executable, shelf.root if shelf else None)
 
     def setup(self):
         if self._ready:
@@ -139,8 +145,19 @@ class FileTools:
             raise ValueError("only isolated file tools are available in P1")
         if Path(tool.path).is_absolute():
             raise ValueError("tool paths must be relative to the attempt workspace")
-        path = (self.workspace / tool.path).resolve()
-        if not path.is_relative_to(self.workspace):
+        if self.shelf is not None:
+            self.shelf.verify()
+        parts = Path(tool.path).parts
+        shelf_access = bool(parts and parts[0] == ".shelf")
+        if shelf_access:
+            if self.shelf is None or tool.operation not in ("read", "list"):
+                raise ValueError("shelf is read-only")
+            base = self.shelf.root
+            path = base.joinpath(*parts[1:]).resolve()
+        else:
+            base = self.workspace
+            path = (base / tool.path).resolve()
+        if not path.is_relative_to(base):
             raise ValueError("tool path escapes workspace")
         if len(tool.content.encode()) > MAX_BYTES:
             raise ValueError("tool content exceeds byte cap")

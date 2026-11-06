@@ -1,0 +1,9 @@
+{
+  "rung": 1,
+  "finding": "R1c.lying_position",
+  "change": {
+    "file": "scene.js",
+    "from": "e.style.transform=`translate3d(${g.position[0]}px,",
+    "to": "e.style.transform=`translate3d(${g.position[0]+1}px,"
+  }
+}

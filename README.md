@@ -8,7 +8,9 @@ The first track is interactive 3D web pages, run locally only.
 
 ## Status
 
-Phase 1 implements the runner and its safety rails. Phase 2 connects the frozen Pascal adapter to a loopback mock gateway and mock model. The runner allows only that staged adapter and the in-process fake. Nothing installs, schedules or connects to live Pascal, Hermes, Ollama or Nightshift. No model is loaded or called. Daytime inference stays disabled. There is no page builder, browser checker, visual checker or publishing path.
+Phase 1 implements the runner and its safety rails. Phase 2 connects the frozen Pascal adapter to a loopback mock gateway and mock model. The runner allows only that staged adapter and the in-process fake. Nothing installs, schedules or connects to live Pascal, Hermes, Ollama or Nightshift. No model is loaded or called. Daytime inference stays disabled. There is no page builder, visual checker or publishing path.
+
+Phase 3 adds the frozen Three.js shelf, eight compact read-only skills, an independent local browser checker and a staged page template. Browser checks use an explicitly configured existing local host, with private screenshots and JSON results. GitHub-hosted CI runs the non-browser suite; browser coverage requires the approved local host. The contracts and proof limits are in [docs/checker-p3.md](docs/checker-p3.md).
 
 Phase 4 adds a build-only Nightshift tenant, private terminal reports and an optional Playground-only evals CSV. Job preparation uses Nightshift's validator and admission rules with synthetic services during verification. It cannot submit jobs. Live captain-priority enforcement needs separate Nightshift work before deployment. The contract and proof limits are in [docs/nightshift-p4.md](docs/nightshift-p4.md).
 

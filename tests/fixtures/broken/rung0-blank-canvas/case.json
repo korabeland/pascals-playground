@@ -1,0 +1,9 @@
+{
+  "rung": 0,
+  "finding": "C5.blank_canvas",
+  "change": {
+    "file": "style.css",
+    "from": "background:#39aacc",
+    "to": "background:#000"
+  }
+}

@@ -1,0 +1,9 @@
+{
+  "rung": 1,
+  "finding": "R1e.glyph_bounds",
+  "change": {
+    "file": "scene.js",
+    "from": "root.style.transform=`rotateY(${rotation}rad)`;",
+    "to": "root.style.transform=`rotateY(${rotation}rad)`;root.firstElementChild.style.opacity=rotation<0?'0':'1';"
+  }
+}

@@ -1,0 +1,9 @@
+{
+  "rung": 1,
+  "finding": "R1b.ascii",
+  "change": {
+    "file": "scene.js",
+    "from": "e.textContent=String(g.value);",
+    "to": "e.textContent=g.id==='r0c0'?'\u00e9':String(g.value);"
+  }
+}

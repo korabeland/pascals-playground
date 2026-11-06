@@ -1,0 +1,29 @@
+#!/usr/bin/env python3
+"""Keep the detached browser group owned when the Node controller dies."""
+import json
+import os
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+parent = int(os.environ["PLAYGROUND_BROWSER_PARENT"])
+receipt = Path(os.environ["PLAYGROUND_BROWSER_RECEIPT"])
+stop = receipt.with_suffix(".stop")
+if stop.exists() or os.getppid() != parent:
+    sys.exit(1)
+pending = receipt.with_suffix(".pending")
+pending.write_text(json.dumps({"pid": os.getpid(), "token": os.environ["PLAYGROUND_BROWSER_TOKEN"]}))
+pending.chmod(0o600)
+pending.replace(receipt)
+if stop.exists() or os.getppid() != parent:
+    sys.exit(1)
+# Playwright's protocol pipes (fd 3/4) must reach Chromium unchanged. This
+# guardian is the browser group's leader; the child remains in that group.
+child = subprocess.Popen([os.environ["PLAYGROUND_BROWSER"], *sys.argv[1:]], close_fds=False)
+while child.poll() is None:
+    if os.getppid() != parent or stop.exists():
+        os.killpg(os.getpgrp(), signal.SIGKILL)
+    time.sleep(0.05)
+sys.exit(child.returncode)

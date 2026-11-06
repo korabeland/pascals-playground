@@ -1,0 +1,9 @@
+{
+  "rung": 1,
+  "finding": "R1d.rotation",
+  "change": {
+    "file": "scene.js",
+    "from": "rotation,t});",
+    "to": "rotation:0,pointer:last,t});"
+  }
+}

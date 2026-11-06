@@ -1,0 +1,9 @@
+{
+  "rung": 1,
+  "finding": "R1e.empty_glyph_crop",
+  "change": {
+    "file": "scene.js",
+    "from": "root.style.transform=`rotateY(${rotation}rad)`;",
+    "to": "root.style.transform=`rotateY(${rotation}rad)`;root.firstElementChild.style.color=rotation<0?'#000':'#eee';"
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "rung": 3,
+  "finding": "P9.solid_buoy",
+  "change": {
+    "file": "physics.js",
+    "from": "if(sweptCircle(b.position,p,mark.position,b.radius+mark.radius))",
+    "to": "if(false)"
+  },
+  "calibration_rule": "P9"
+}

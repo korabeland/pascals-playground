@@ -1,0 +1,9 @@
+{
+  "rung": 1,
+  "finding": "R1a.binomial_values",
+  "change": {
+    "file": "scene.js",
+    "from": "let value=1;",
+    "to": "let value=2;"
+  }
+}

@@ -1,0 +1,9 @@
+{
+  "rung": 2,
+  "finding": "R2d.wake_growth",
+  "change": {
+    "file": "physics.js",
+    "from": "state.wake.length=Math.min(10,state.wake.length+dt*2);",
+    "to": "state.wake.length=0;"
+  }
+}

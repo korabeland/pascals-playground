@@ -1,6 +1,6 @@
 // This function is checker-owned. It is evaluated against the page's documented
 // clock/input/state interface, never supplied by the builder.
-export function measure({rule, rung, wakeLimit}) {
+export function measure({rule, rung, wakeLimit, startingBoatIds}) {
   const fail = text => { throw Error(text); };
   const ok = (value, text=rule) => { if(!value) fail(text); };
   const api=window.playgroundTest;let checking=false;
@@ -14,6 +14,7 @@ export function measure({rule, rung, wakeLimit}) {
   const canonical=value=>Array.isArray(value)?value.map(canonical):value&&typeof value==='object'?Object.fromEntries(Object.keys(value).sort().map(k=>[k,canonical(value[k])])):value;
   const equal = (a,b) => JSON.stringify(canonical(a))===JSON.stringify(canonical(b));
   const initial=state();
+  const expectedBoatIds=startingBoatIds.slice().sort();
   const boatIds=s=>rung===3?['player','rival']:['player',...Object.keys(s.boats||{}).filter(id=>id!=='player')];
   const validBoundary=b=>b&&Array.isArray(b.min)&&b.min.length===2&&Array.isArray(b.max)&&b.max.length===2
     &&[...b.min,...b.max].every(v=>typeof v==='number'&&Number.isFinite(v));
@@ -23,19 +24,20 @@ export function measure({rule, rung, wakeLimit}) {
     return true;
   };
   const dist = (a,b) => Math.hypot(a[0]-b[0],a[1]-b[1]);
-  let expectedBoatIds,boundaryFinding='R2e.hull_boundary';
+  let boundaryFinding='R2e.hull_boundary';
   const reset = (settings={},finding='R2e.hull_boundary') => {
     boundaryFinding=finding;
     api.reset({seed:42,...settings});const s=state();
     if(rung>=2)checkBoundary(s);
     if(rung>=2)wakeState(s);
+    if(rung>=2)ok(equal(Object.keys(s.boats||{}).sort(),expectedBoatIds),'R2a.boat_set_changed');
     if(settings.wind)ok(equal(s.wind,settings.wind),'control.wind_not_applied');
     for(const id of Object.keys(s.boats||{})) {
       if(settings.positions?.[id])ok(dist(s.boats[id].position,settings.positions[id])<=eps,'control.position_not_applied');
       if(settings.speeds?.[id]!==undefined)ok(Math.abs(Math.hypot(...s.boats[id].velocity)-settings.speeds[id])<=eps,'control.speed_not_applied');
       if(settings.headings?.[id]!==undefined)ok(Math.abs(s.boats[id].heading-settings.headings[id])<=1e-6,'control.heading_not_applied');
     }
-    if(rung>=2){expectedBoatIds=Object.keys(s.boats||{}).sort();ok(bounded(s),boundaryFinding);api.render();rendered(s);}
+    if(rung>=2){ok(bounded(s),boundaryFinding);api.render();rendered(s);}
     lastFrame=s;return s;
   };
   const wakeState=s=>{
@@ -196,22 +198,20 @@ export function measure({rule, rung, wakeLimit}) {
     }
     if(rule==='P1') {
       const coverage=[],winds=[{angle:0,strength:0}];
-      const cornerCandidates=id=>{
-        const B=initial.boundary,r=initial.boats[id].radius,points=[],steps=8;
+      const boundaryPoints=(id,t)=>{
+        const B=initial.boundary,r=initial.boats[id].radius,points=[];
         const x0=B.min[0]+r,x1=B.max[0]-r,y0=B.min[1]+r,y1=B.max[1]-r;
-        for(let i=0;i<=steps;i++){
-          const t=i/steps;
-          for(const p of [[x0+(x1-x0)*t,y0],[x0+(x1-x0)*t,y1],[x0,y0+(y1-y0)*t],[x1,y0+(y1-y0)*t]]){
-            if(initial.buoys.every(mark=>dist(p,mark.position)>r+mark.radius+eps))points.push(p);
-          }
-        }
+        for(const p of [[x0+(x1-x0)*t,y0],[x0+(x1-x0)*t,y1],[x0,y0+(y1-y0)*t],[x1,y0+(y1-y0)*t]])
+          if(initial.buoys.every(mark=>dist(p,mark.position)>r+mark.radius+eps))points.push(p);
         return points;
       };
-      const playerCorners=cornerCandidates('player'),rivalCorners=cornerCandidates('rival');
       let cornerPair;
-      for(const player of playerCorners){
-        const rival=rivalCorners.find(p=>dist(player,p)>initial.boats.player.radius+initial.boats.rival.radius+eps);
-        if(rival){cornerPair={player,rival};break;}
+      for(let i=0;i<=8&&!cornerPair;i++){
+        const t=i/8;
+        for(const player of boundaryPoints('player',t)){
+          const rival=boundaryPoints('rival',t).find(p=>dist(player,p)>initial.boats.player.radius+initial.boats.rival.radius+eps);
+          if(rival){cornerPair={player,rival};break;}
+        }
       }
       ok(cornerPair,'P1.no_collision_free_boundary_replay');
       for(const strength of [0.25,0.5,1]) for(let h=0;h<24;h++) winds.push({angle:h*Math.PI/12,strength});

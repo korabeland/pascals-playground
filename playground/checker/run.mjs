@@ -45,13 +45,14 @@ const contributes=async (selector,preserveEntities=false)=>{
   const present=await page.evaluate(selector=>!!document.querySelector(selector),selector);
   if(!present)return false;
   await page.evaluate(selector=>document.querySelector(selector).setAttribute('data-checker-contribution',''),selector);
-  const hide=preserveEntities?await page.addStyleTag({content:'[data-checker-contribution] [data-water-capture],[data-checker-contribution] [data-water-capture] *,[data-checker-contribution] [data-boat],[data-checker-contribution] [data-boat] *{visibility:hidden!important}'}):null;
   const ordinary=await page.screenshot({timeout:10000});
-  const suppress=await page.addStyleTag({content:'[data-checker-contribution]{opacity:0!important}'});
+  const isolate=preserveEntities
+    ?'[data-checker-contribution],[data-checker-contribution] *{visibility:hidden!important}[data-checker-contribution] [data-water-capture],[data-checker-contribution] [data-water-capture] *,[data-checker-contribution] [data-boat],[data-checker-contribution] [data-boat] *{visibility:visible!important}'
+    :'[data-checker-contribution]{opacity:0!important}';
+  const isolation=await page.addStyleTag({content:isolate});
   try{return difference(ordinary,await page.screenshot({timeout:10000}))>0;}
   finally{
-    await hide?.evaluate(e=>e.remove());
-    await suppress?.evaluate(e=>e.remove());
+    await isolation.evaluate(e=>e.remove());
     await page.evaluate(()=>document.querySelectorAll('[data-checker-contribution]').forEach(e=>e.removeAttribute('data-checker-contribution')));
   }
 };
@@ -150,6 +151,7 @@ try {
     check('state',await page.evaluate(()=>typeof window.playgroundState==='function'),'C5.missing_state');
     check('C7.interface',await page.evaluate(()=>['reset','advance','render'].every(n=>typeof window.playgroundTest?.[n]==='function')),'C7.clock_interface');
     const initialState=await page.evaluate(()=>{window.playgroundTest.reset({seed:42});return window.playgroundState();});
+    const startingBoatIds=Object.keys(initialState.boats||{}).sort();
     const wakeLimit=input.rung>=2?initialState.wake?.fixedLimit:undefined;
     const validBoundary=b=>b&&Array.isArray(b.min)&&b.min.length===2&&Array.isArray(b.max)&&b.max.length===2
       &&[...b.min,...b.max].every(v=>typeof v==='number'&&Number.isFinite(v));
@@ -223,7 +225,7 @@ try {
           await paintStyle.evaluate(e=>e.remove());
         }
       }
-      const m=await page.evaluate(measure,{rule,rung:input.rung,wakeLimit});
+      const m=await page.evaluate(measure,{rule,rung:input.rung,wakeLimit,startingBoatIds});
       check(rule,m.passed,m.finding||rule,m);
       write();return m;
     };

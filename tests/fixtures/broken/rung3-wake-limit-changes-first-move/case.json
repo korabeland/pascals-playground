@@ -1,0 +1,9 @@
+{
+  "rung": 3,
+  "finding": "R2d.wake_limit_changed",
+  "change": {
+    "file": "physics.js",
+    "from": "function tick(dt){\n  const old=clone(state.boats),next={};",
+    "to": "function tick(dt){\n  state.wake.fixedLimit=10;\n  const old=clone(state.boats),next={};"
+  }
+}

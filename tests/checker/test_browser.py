@@ -76,6 +76,9 @@ def factory(tmp_path_factory):
                 source = target.read_text()
                 assert source.count(change["from"]) == 1, change
                 target.write_text(source.replace(change["from"], change["to"]))
+            if append_css := case.get("append_css"):
+                with (bundle / "style.css").open("a") as style:
+                    style.write("\n" + append_css + "\n")
             if extra := case.get("extra"):
                 (bundle / extra).write_text("unapproved asset")
             if remove := case.get("remove"):

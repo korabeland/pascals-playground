@@ -1,0 +1,9 @@
+{
+  "rung": 2,
+  "finding": "R2e.boundary_state",
+  "change": {
+    "file": "physics.js",
+    "from": "export function snapshot(){return clone(state);}",
+    "to": "export function snapshot(){const s=clone(state);s.boundary.max[1]=\"100\";return s;}"
+  }
+}

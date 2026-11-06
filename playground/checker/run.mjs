@@ -40,6 +40,18 @@ const capture=async label=>{
   }
   return png;
 };
+const contributes=async selector=>{
+  const present=await page.evaluate(selector=>!!document.querySelector(selector),selector);
+  if(!present)return false;
+  const ordinary=await page.screenshot({timeout:10000});
+  await page.evaluate(selector=>document.querySelector(selector).setAttribute('data-checker-contribution',''),selector);
+  const hide=await page.addStyleTag({content:'[data-checker-contribution]{opacity:0!important}'});
+  try{return difference(ordinary,await page.screenshot({timeout:10000}))>0;}
+  finally{
+    await hide.evaluate(e=>e.remove());
+    await page.evaluate(()=>document.querySelectorAll('[data-checker-contribution]').forEach(e=>e.removeAttribute('data-checker-contribution')));
+  }
+};
 try {
   fs.mkdirSync(output,{recursive:true,mode:0o700});
   const host=input.host,metadata=JSON.parse(fs.readFileSync(path.join(host.playwright,'package.json')));
@@ -134,24 +146,36 @@ try {
     check('C2.errors',result.errors.length===0,'C2.console_or_page_error');
     check('state',await page.evaluate(()=>typeof window.playgroundState==='function'),'C5.missing_state');
     check('C7.interface',await page.evaluate(()=>['reset','advance','render'].every(n=>typeof window.playgroundTest?.[n]==='function')),'C7.clock_interface');
-    await page.evaluate(()=>window.playgroundTest.reset({seed:42}));
+    const initialState=await page.evaluate(()=>{window.playgroundTest.reset({seed:42});return window.playgroundState();});
+    const wakeLimit=input.rung>=2?initialState.wake?.fixedLimit:undefined;
+    const validBoundary=b=>b&&Array.isArray(b.min)&&b.min.length===2&&Array.isArray(b.max)&&b.max.length===2
+      &&[...b.min,...b.max].every(v=>typeof v==='number'&&Number.isFinite(v));
+    if(input.rung>=2)check('R2e.boundary_state',validBoundary(initialState.boundary),'R2e.boundary_state');
+    const checkWake=s=>{
+      if(input.rung>=2){
+        check('R2d.wake_state',Number.isFinite(s.wake?.length)&&s.wake.length>=0&&Number.isFinite(s.wake?.fixedLimit)&&s.wake.fixedLimit>=0,'R2d.wake_state');
+        check('R2d.wake_limit',s.wake.fixedLimit===wakeLimit,'R2d.wake_limit_changed');
+      }
+    };
+    checkWake(initialState);
     const before=await capture('initial');
     check('C5',foreground(before)>=0.01,'C5.blank_canvas',{foreground:foreground(before)});
     const inputReplay=async active=>{
-      await page.evaluate(()=>window.playgroundTest.reset({seed:42}));
+      checkWake(await page.evaluate(()=>{window.playgroundTest.reset({seed:42});return window.playgroundState();}));
       if(active){await page.mouse.move(512,384);await page.mouse.move(256,384);await page.mouse.move(768,384);await page.mouse.down();await page.mouse.move(568,384,{steps:10});await page.mouse.up();}
-      await page.evaluate(()=>{window.playgroundTest.advance(1,true);});
-      return {state:await page.evaluate(()=>window.playgroundState()),png:await page.screenshot({timeout:10000})};
+      const state=await page.evaluate(()=>{window.playgroundTest.advance(1,true);return window.playgroundState();});
+      checkWake(state);
+      return {state,png:await page.screenshot({timeout:10000})};
     };
     const control=await inputReplay(false),active=await inputReplay(true);
     await capture('pointer');
     if(input.rung===1)check('R1d',!equal(control.state.rotation,active.state.rotation),'R1d.rotation');
     if(input.rung>=2) {
       const pointerWind=async x=>{
-        await page.evaluate(()=>window.playgroundTest.reset({seed:42,headings:{player:0,rival:0}}));
+        checkWake(await page.evaluate(()=>{window.playgroundTest.reset({seed:42,headings:{player:0,rival:0}});return window.playgroundState();}));
         await page.mouse.move(512,384);await page.mouse.move(x,384);
-        await page.evaluate(()=>window.playgroundTest.advance(1,true));
-        return await page.evaluate(()=>window.playgroundState());
+        const state=await page.evaluate(()=>{window.playgroundTest.advance(1,true);return window.playgroundState();});
+        checkWake(state);return state;
       };
       const left=await pointerWind(256),right=await pointerWind(768);
       check('R2b',!equal(left.wind,right.wind),'R2b.wind');
@@ -160,6 +184,9 @@ try {
     check('C6',!equal(control.state,active.state)&&difference(control.png,active.png)>=0.001,'C6.no_mouse_response',{changedPixels:difference(control.png,active.png)});
     const run=async rule=>{
       if(rule==='R2a') {
+        const boatIds=input.rung===3?['player','rival']:['player'];
+        for(const id of boatIds)check('R2a.composited.'+id,await contributes(`[data-boat="${id}"] [data-hull]`),'render.hull_invisible');
+        check('R2a.bottle_composited',await contributes('[data-entity="bottle"]'),'R2a.bottle_render');
         const paintStyle=await page.addStyleTag({content:'html.__checkerPaint,html.__checkerPaint body{background:var(--checker-backdrop,#ff00ff)!important;background-image:none!important}html.__checkerPaint::before,html.__checkerPaint::after,html.__checkerPaint body::before,html.__checkerPaint body::after{visibility:hidden!important}html.__checkerPaint body *{visibility:hidden!important}html.__checkerPaint [data-checker-paint],html.__checkerPaint [data-checker-paint] *{visibility:visible!important}'});
         const paints=async selector=>{
           let present=await page.evaluate(selector=>{
@@ -175,14 +202,14 @@ try {
           return firstPaint||secondPaint;
         };
         try {
-          for(const id of ['player','rival'])check('R2a.paint.'+id,await paints(`[data-boat="${id}"] [data-hull]`),'render.hull_invisible');
+          for(const id of boatIds)check('R2a.paint.'+id,await paints(`[data-boat="${id}"] [data-hull]`),'render.hull_invisible');
           check('R2a.paint.bottle',await paints('[data-entity="bottle"]'),'R2a.bottle_render');
         } finally {
           await page.evaluate(()=>{document.documentElement.classList.remove('__checkerPaint');document.documentElement.style.removeProperty('--checker-backdrop');document.querySelectorAll('[data-checker-paint]').forEach(e=>e.removeAttribute('data-checker-paint'));});
           await paintStyle.evaluate(e=>e.remove());
         }
       }
-      const m=await page.evaluate(measure,{rule,rung:input.rung});
+      const m=await page.evaluate(measure,{rule,rung:input.rung,wakeLimit});
       check(rule,m.passed,m.finding||rule,m);
       write();return m;
     };
@@ -210,7 +237,8 @@ try {
       for(const rule of ['R2a','R2c','R2d','R2e'])await run(rule);
       const water=page.locator('[data-water-capture]');
       check('R2f.present',await water.count()===1,'R2f.missing_water');
-      await page.evaluate(()=>window.playgroundTest.reset({seed:42}));
+      checkWake(await page.evaluate(()=>{window.playgroundTest.reset({seed:42});return window.playgroundState();}));
+      check('R2f.composited',await contributes('[data-water-capture]'),'R2f.water_palette_or_animation');
       check('R2f.visible',await water.isVisible()&&await water.evaluate(e=>{for(let n=e;n;n=n.parentElement){const s=getComputedStyle(n);if(s.display==='none'||s.visibility!=='visible'||+s.opacity===0)return false;}return true;}),'R2f.missing_water');
       const isolation=await page.addStyleTag({content:'html.__checkerWater body *{visibility:hidden!important}html.__checkerWater [data-water-capture]{visibility:visible!important}'});
       await page.evaluate(()=>document.documentElement.classList.add('__checkerWater'));

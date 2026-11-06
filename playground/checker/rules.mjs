@@ -1,6 +1,6 @@
 // This function is checker-owned. It is evaluated against the page's documented
 // clock/input/state interface, never supplied by the builder.
-export function measure({rule, rung}) {
+export function measure({rule, rung, wakeLimit}) {
   const fail = text => { throw Error(text); };
   const ok = (value, text=rule) => { if(!value) fail(text); };
   const api=window.playgroundTest, state=()=>structuredClone(window.playgroundState());
@@ -12,6 +12,10 @@ export function measure({rule, rung}) {
   };
   const canonical=value=>Array.isArray(value)?value.map(canonical):value&&typeof value==='object'?Object.fromEntries(Object.keys(value).sort().map(k=>[k,canonical(value[k])])):value;
   const equal = (a,b) => JSON.stringify(canonical(a))===JSON.stringify(canonical(b));
+  const boatIds=rung===3?['player','rival']:['player'];
+  const validBoundary=b=>b&&Array.isArray(b.min)&&b.min.length===2&&Array.isArray(b.max)&&b.max.length===2
+    &&[...b.min,...b.max].every(v=>typeof v==='number'&&Number.isFinite(v));
+  const checkBoundary=s=>ok(validBoundary(s?.boundary),'R2e.boundary_state');
   const painted=e=>{
     for(let n=e;n;n=n.parentElement){const s=getComputedStyle(n);if(s.display==='none'||s.visibility!=='visible'||+s.opacity===0)return false;}
     return true;
@@ -19,6 +23,7 @@ export function measure({rule, rung}) {
   const dist = (a,b) => Math.hypot(a[0]-b[0],a[1]-b[1]);
   const reset = (settings={}) => {
     api.reset({seed:42,...settings});const s=state();
+    if(rung>=2)checkBoundary(s);
     if(rung>=2)wakeState(s);
     if(settings.wind)ok(equal(s.wind,settings.wind),'control.wind_not_applied');
     for(const id of Object.keys(s.boats||{})) {
@@ -41,11 +46,11 @@ export function measure({rule, rung}) {
   const step = (dt=1/60, draw=false) => {
     const previous=lastFrame||state();measuredSteps++;api.advance(dt,draw);const s=state();
     ok(finite(s),'C7.nonfinite_state');
-    if(rung>=2)wakeState(s);
-    if(rung>=2)for(const b of Object.values(s.boats))ok(
+    if(rung>=2){checkBoundary(s);wakeState(s);}
+    if(rung>=2)for(const id of boatIds){const b=s.boats[id];ok(
       Array.isArray(b.position)&&b.position.length===2&&b.position.every(Number.isFinite)
       &&Array.isArray(b.velocity)&&b.velocity.length===2&&b.velocity.every(Number.isFinite)
-      &&[b.radius,b.heading,b.heel].every(Number.isFinite)&&b.radius>0,'C7.numeric_state');
+      &&[b.radius,b.heading,b.heel].every(Number.isFinite)&&b.radius>0,'C7.numeric_state');}
     if(rung===3){
       ok(equal(s.parameters,initial.parameters),'P0.parameter_drift');
       ok(equal(s.boundary,initial.boundary)&&equal(s.buoys,initial.buoys),'P0.geometry_drift');
@@ -66,15 +71,15 @@ export function measure({rule, rung}) {
     api.render();if(rung>=2)rendered(s);return s;
   };
   const initial=state();
-  const wakeLimit=initial.wake?.fixedLimit;
-  const L=initial.parameters?.courseLength??(initial.boundary?.max[0]-initial.boundary?.min[0]), eps=1e-6*L;
-  const boats = s => Object.values(s.boats);
+  const L=initial.parameters?.courseLength??(validBoundary(initial.boundary)?initial.boundary.max[0]-initial.boundary.min[0]:NaN), eps=1e-6*L;
+  const boats = s => boatIds.map(id=>s.boats[id]).filter(Boolean);
   const bounded = s => boats(s).every(b=>{
     const p=b.position,r=b.radius,B=s.boundary;
     return r>0 && p[0]-r>=B.min[0]-eps && p[1]-r>=B.min[1]-eps && p[0]+r<=B.max[0]+eps && p[1]+r<=B.max[1]+eps;
   });
   const rendered = s => {
-    for(const [id,b] of Object.entries(s.boats)) {
+    for(const id of boatIds) {
+      const b=s.boats[id];ok(b,'render.boat_missing');
       const e=document.querySelector(`[data-boat="${id}"]`);
       ok(e,'render.boat_missing');
       const m=e.computedStyleMap().get("transform").toMatrix();
@@ -89,6 +94,7 @@ export function measure({rule, rung}) {
     }
   };
   try {
+    if(rung>=2)checkBoundary(initial);
     if(rung>=2)wakeState(initial);
     ok(api && typeof api.reset==='function' && typeof api.advance==='function' && typeof api.render==='function','C7.clock_interface');
     if(rule==='C7') {

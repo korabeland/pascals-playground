@@ -3,7 +3,8 @@
 export function measure({rule, rung, wakeLimit}) {
   const fail = text => { throw Error(text); };
   const ok = (value, text=rule) => { if(!value) fail(text); };
-  const api=window.playgroundTest, state=()=>structuredClone(window.playgroundState());
+  const api=window.playgroundTest;let checking=false;
+  const state=()=>{const s=structuredClone(window.playgroundState());if(checking)ok(finite(s),'C7.nonfinite_state');return s;};
   let lastFrame;
   const finite = x => {
     if(typeof x==='number') return Number.isFinite(x);
@@ -13,7 +14,7 @@ export function measure({rule, rung, wakeLimit}) {
   const canonical=value=>Array.isArray(value)?value.map(canonical):value&&typeof value==='object'?Object.fromEntries(Object.keys(value).sort().map(k=>[k,canonical(value[k])])):value;
   const equal = (a,b) => JSON.stringify(canonical(a))===JSON.stringify(canonical(b));
   const initial=state();
-  const boatIds=rung===3?['player','rival']:['player',...Object.keys(initial.boats||{}).filter(id=>id!=='player')];
+  const boatIds=s=>rung===3?['player','rival']:['player',...Object.keys(s.boats||{}).filter(id=>id!=='player')];
   const validBoundary=b=>b&&Array.isArray(b.min)&&b.min.length===2&&Array.isArray(b.max)&&b.max.length===2
     &&[...b.min,...b.max].every(v=>typeof v==='number'&&Number.isFinite(v));
   const checkBoundary=s=>ok(validBoundary(s?.boundary),'R2e.boundary_state');
@@ -32,13 +33,14 @@ export function measure({rule, rung, wakeLimit}) {
       if(settings.speeds?.[id]!==undefined)ok(Math.abs(Math.hypot(...s.boats[id].velocity)-settings.speeds[id])<=eps,'control.speed_not_applied');
       if(settings.headings?.[id]!==undefined)ok(Math.abs(s.boats[id].heading-settings.headings[id])<=1e-6,'control.heading_not_applied');
     }
+    if(rung>=2){ok(bounded(s),'R2e.hull_boundary');api.render();rendered(s);renderedBoatIds=boatIds(s).slice().sort();}
     lastFrame=s;return s;
   };
   const wakeState=s=>{
     ok(Number.isFinite(s.wake?.length)&&s.wake.length>=0&&Number.isFinite(s.wake?.fixedLimit)&&s.wake.fixedLimit>=0,'R2d.wake_state');
     ok(s.wake.fixedLimit===wakeLimit,'R2d.wake_limit_changed');
   };
-  let measuredSteps=0;
+  let renderedBoatIds,measuredSteps=0;
   const segmentDistance=(a,b,p)=>{
     const dx=b[0]-a[0],dy=b[1]-a[1],v=dx*dx+dy*dy;
     const t=v?Math.max(0,Math.min(1,((p[0]-a[0])*dx+(p[1]-a[1])*dy)/v)):0;
@@ -46,12 +48,17 @@ export function measure({rule, rung, wakeLimit}) {
   };
   const step = (dt=1/60, draw=false) => {
     const previous=lastFrame||state();measuredSteps++;api.advance(dt,draw);const s=state();
-    ok(finite(s),'C7.nonfinite_state');
     if(rung>=2){checkBoundary(s);wakeState(s);}
-    if(rung>=2)for(const id of boatIds){const b=s.boats[id];ok(
-      Array.isArray(b.position)&&b.position.length===2&&b.position.every(Number.isFinite)
-      &&Array.isArray(b.velocity)&&b.velocity.length===2&&b.velocity.every(Number.isFinite)
-      &&[b.radius,b.heading,b.heel].every(Number.isFinite)&&b.radius>0,'C7.numeric_state');}
+    if(rung>=2){
+      if(!s.boats.player)fail('R2a.entities');
+      for(const id of boatIds(s)){const b=s.boats[id];ok(
+        Array.isArray(b.position)&&b.position.length===2&&b.position.every(Number.isFinite)
+        &&Array.isArray(b.velocity)&&b.velocity.length===2&&b.velocity.every(Number.isFinite)
+        &&[b.radius,b.heading,b.heel].every(Number.isFinite)&&b.radius>0,'C7.numeric_state');}
+      ok(bounded(s),'R2e.hull_boundary');
+      const currentBoatIds=boatIds(s).slice().sort();
+      if(!equal(currentBoatIds,renderedBoatIds)){api.render();rendered(s);renderedBoatIds=currentBoatIds;}
+    }
     if(rung===3){
       ok(equal(s.parameters,initial.parameters),'P0.parameter_drift');
       ok(equal(s.boundary,initial.boundary)&&equal(s.buoys,initial.buoys),'P0.geometry_drift');
@@ -69,18 +76,22 @@ export function measure({rule, rung, wakeLimit}) {
   const seconds = (n, inspect=()=>{}, fps=60) => {
     let s;
     for(let i=0;i<Math.round(n*fps);i++) { s=step(1/fps);inspect(s,i); }
-    api.render();if(rung>=2)rendered(s);return s;
+    if(rung>=2){api.render();rendered(s);renderedBoatIds=boatIds(s).slice().sort();}
+    return s;
   };
-  const L=initial.parameters?.courseLength??(validBoundary(initial.boundary)?initial.boundary.max[0]-initial.boundary.min[0]:NaN), eps=1e-6*L;
-  const boats = s => boatIds.map(id=>s.boats[id]).filter(Boolean);
+  const boundaryLength=validBoundary(initial.boundary)?Math.hypot(initial.boundary.max[0]-initial.boundary.min[0],initial.boundary.max[1]-initial.boundary.min[1]):NaN;
+  const courseLength=Array.isArray(initial.buoys)&&initial.buoys.length>1&&initial.buoys.every(b=>Array.isArray(b.position)&&b.position.length===2&&b.position.every(Number.isFinite))
+    ?initial.buoys.slice(1).reduce((n,b,i)=>n+dist(b.position,initial.buoys[i].position),0):NaN;
+  const L=rung===3?courseLength:boundaryLength, eps=1e-6*(Number.isFinite(L)&&L>0?L:1);
+  const boats = s => boatIds(s).map(id=>s.boats[id]).filter(Boolean);
   const bounded = s => boats(s).every(b=>{
     const p=b.position,r=b.radius,B=s.boundary;
     return r>0 && p[0]-r>=B.min[0]-eps && p[1]-r>=B.min[1]-eps && p[0]+r<=B.max[0]+eps && p[1]+r<=B.max[1]+eps;
   });
   const rendered = s => {
-    for(const id of boatIds) {
+    for(const id of boatIds(s)) {
       const b=s.boats[id];ok(b,'render.boat_missing');
-      const e=document.querySelector(`[data-boat="${id}"]`);
+      const e=[...document.querySelectorAll('[data-boat]')].find(element=>element.dataset.boat===id);
       ok(e,'render.boat_missing');
       const m=e.computedStyleMap().get("transform").toMatrix();
       ok(Math.abs((m.m41-512)/3-b.position[0])<=eps && Math.abs((384-m.m42)/3-b.position[1])<=eps,'render.lying_position');
@@ -94,6 +105,8 @@ export function measure({rule, rung, wakeLimit}) {
     }
   };
   try {
+    checking=true;
+    ok(finite(initial),'C7.nonfinite_state');
     if(rung>=2)checkBoundary(initial);
     if(rung>=2)wakeState(initial);
     ok(api && typeof api.reset==='function' && typeof api.advance==='function' && typeof api.render==='function','C7.clock_interface');
@@ -182,13 +195,27 @@ export function measure({rule, rung, wakeLimit}) {
     }
     if(rule==='P1') {
       const coverage=[],winds=[{angle:0,strength:0}];
+      const cornerCandidates=(id,high)=>{
+        const B=initial.boundary,r=initial.boats[id].radius,stride=Math.max(r,L/100),points=[];
+        for(let x=0;x<=B.max[0]-B.min[0];x+=stride)for(let y=0;y<=B.max[1]-B.min[1];y+=stride){
+          const p=[high?B.max[0]-r-x:B.min[0]+r+x,high?B.max[1]-r-y:B.min[1]+r+y];
+          if(initial.buoys.every(mark=>dist(p,mark.position)>r+mark.radius+eps))points.push(p);
+        }
+        return points;
+      };
+      const playerCorners=cornerCandidates('player',true),rivalCorners=cornerCandidates('rival',false);
+      let cornerPair;
+      for(const player of playerCorners){
+        const rival=rivalCorners.find(p=>dist(player,p)>initial.boats.player.radius+initial.boats.rival.radius+eps);
+        if(rival){cornerPair={player,rival};break;}
+      }
+      ok(cornerPair,'P1.no_collision_free_boundary_replay');
       for(const strength of [0.25,0.5,1]) for(let h=0;h<24;h++) winds.push({angle:h*Math.PI/12,strength});
       for(const wind of winds) {
         const before=measuredSteps;reset({wind});seconds(120,s=>ok(bounded(s),'P1.hull_boundary'));coverage.push({...wind,steps:measuredSteps-before,boats:Object.keys(state().boats)});
       }
       for(const angle of [0,Math.PI/2,Math.PI,3*Math.PI/2]) {
-        const B=initial.boundary, playerRadius=initial.boats.player.radius, rivalRadius=initial.boats.rival.radius;
-        reset({wind:{angle:angle+Math.PI/2,strength:1},headings:{player:angle,rival:angle},fixedRival:true,positions:{player:[B.max[0]-playerRadius,B.max[1]-playerRadius],rival:[B.min[0]+rivalRadius,B.min[1]+rivalRadius]}});
+        reset({wind:{angle:angle+Math.PI/2,strength:1},headings:{player:angle,rival:angle},fixedRival:true,positions:cornerPair});
         seconds(120,(s,i)=>{ok(bounded(s),'P1.steering_boundary');if(i%60===0) api.steer((i/60)*Math.PI);});
       }
       return {passed:true,windSettings:coverage.length,settings:coverage,secondsPerSetting:120,sampling:'finite wind coverage, not a proof for continuous winds'};

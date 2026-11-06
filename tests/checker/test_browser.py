@@ -190,6 +190,31 @@ def test_browser__unequal_boat_radii__boundary_replays_use_each_radius(factory):
     assert checker.last_result["status"] == "passed"
 
 
+def test_browser__boundary_buoy_corner__p1_finds_collision_free_replay(factory):
+    case = json.loads((FIXTURES / "known-good/rung3-boundary-buoy/case.json").read_text())
+    checker = factory(3, case)
+    assert checker.setup(), checker.last_result
+    result = checker.calibrate(rule="P1")
+    assert result["status"] == "calibration_passed", result
+    assert result["findings"] == []
+
+
+def test_browser__bottle_drawn_by_child__visible_bottle_passes(factory):
+    case = json.loads((FIXTURES / "known-good/rung2-bottle-children/case-visible-child.json").read_text())
+    checker = factory(2, case)
+    assert checker.setup(), checker.last_result
+    assert all(checker.check().values()), checker.last_result
+    assert checker.last_result["status"] == "passed"
+
+
+def test_browser__glyph_ink_in_child__blanking_preserves_background(factory):
+    case = json.loads((FIXTURES / "known-good/rung1-child-glyph-ink/case.json").read_text())
+    checker = factory(1, case)
+    assert checker.setup(), checker.last_result
+    assert all(checker.check().values()), checker.last_result
+    assert checker.last_result["status"] == "passed"
+
+
 @pytest.mark.parametrize("path", CASES, ids=lambda p: p.parent.name)
 def test_browser__one_defect_fixture__exact_expected_finding(factory, path):
     case = json.loads(path.read_text())

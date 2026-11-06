@@ -24,6 +24,7 @@ function memory() {
 const write=()=>fs.writeFileSync(path.join(output,'results.json'),JSON.stringify(result,null,2)+'\n',{mode:0o600});
 const canonical=value=>Array.isArray(value)?value.map(canonical):value&&typeof value==='object'?Object.fromEntries(Object.keys(value).sort().map(k=>[k,canonical(value[k])])):value;
 const equal=(a,b)=>JSON.stringify(canonical(a))===JSON.stringify(canonical(b));
+const finite=value=>typeof value==='number'?Number.isFinite(value):value&&typeof value==='object'?Object.values(value).every(finite):true;
 const stop=async()=>{try{await browser?.close();}finally{await server?.kill();}};
 const watchdog=setTimeout(async()=>{deadlineExpired=true;result.findings.push(result.status==='setup_failure'?'C1.setup_failure':'C7.timeout');clearInterval(memoryTimer);await server?.kill();result.browser_reaped=true;result.completed=true;write();process.exit(2);},180000);
 process.on('SIGTERM',async()=>{result.findings.push('checker.cancelled');write();await server?.kill();process.exit(2);});
@@ -40,17 +41,15 @@ const capture=async label=>{
   }
   return png;
 };
-const contributes=async (selector,ownOnly=false)=>{
+const contributes=async (selector,preserveEntities=false)=>{
   const present=await page.evaluate(selector=>!!document.querySelector(selector),selector);
   if(!present)return false;
   await page.evaluate(selector=>document.querySelector(selector).setAttribute('data-checker-contribution',''),selector);
-  const descendants=ownOnly?await page.addStyleTag({content:'[data-checker-contribution] *{visibility:hidden!important}'}):null;
   const ordinary=await page.screenshot({timeout:10000});
-  const hide=await page.addStyleTag({content:'[data-checker-contribution]{opacity:0!important}'});
+  const hide=await page.addStyleTag({content:preserveEntities?'[data-checker-contribution],[data-checker-contribution] *{visibility:hidden!important}[data-checker-contribution] [data-water-capture],[data-checker-contribution] [data-hull]{visibility:visible!important}':'[data-checker-contribution]{opacity:0!important}'});
   try{return difference(ordinary,await page.screenshot({timeout:10000}))>0;}
   finally{
     await hide.evaluate(e=>e.remove());
-    await descendants?.evaluate(e=>e.remove());
     await page.evaluate(()=>document.querySelectorAll('[data-checker-contribution]').forEach(e=>e.removeAttribute('data-checker-contribution')));
   }
 };
@@ -152,8 +151,11 @@ try {
     const wakeLimit=input.rung>=2?initialState.wake?.fixedLimit:undefined;
     const validBoundary=b=>b&&Array.isArray(b.min)&&b.min.length===2&&Array.isArray(b.max)&&b.max.length===2
       &&[...b.min,...b.max].every(v=>typeof v==='number'&&Number.isFinite(v));
+    const checkState=s=>check('C7.finite_state',finite(s),'C7.nonfinite_state');
+    checkState(initialState);
     if(input.rung>=2)check('R2e.boundary_state',validBoundary(initialState.boundary),'R2e.boundary_state');
     const checkWake=s=>{
+      checkState(s);
       if(input.rung>=2){
         check('R2d.wake_state',Number.isFinite(s.wake?.length)&&s.wake.length>=0&&Number.isFinite(s.wake?.fixedLimit)&&s.wake.fixedLimit>=0,'R2d.wake_state');
         check('R2d.wake_limit',s.wake.fixedLimit===wakeLimit,'R2d.wake_limit_changed');
@@ -196,7 +198,7 @@ try {
         const hullSelector=id=>`[data-boat="${id.replaceAll('\\','\\\\').replaceAll('"','\\"')}"] [data-hull]`;
         for(const id of boatIds)check('R2a.composited.'+id,await contributes(hullSelector(id)),'render.hull_invisible');
         check('R2a.bottle_composited',await contributes('[data-entity="bottle"]',true),'R2a.bottle_render');
-        const paintStyle=await page.addStyleTag({content:'html.__checkerPaint,html.__checkerPaint body{background:var(--checker-backdrop,#ff00ff)!important;background-image:none!important}html.__checkerPaint::before,html.__checkerPaint::after,html.__checkerPaint body::before,html.__checkerPaint body::after{visibility:hidden!important}html.__checkerPaint body *{visibility:hidden!important}html.__checkerPaint [data-checker-paint]{visibility:visible!important}'});
+        const paintStyle=await page.addStyleTag({content:'html.__checkerPaint,html.__checkerPaint body{background:var(--checker-backdrop,#ff00ff)!important;background-image:none!important}html.__checkerPaint::before,html.__checkerPaint::after,html.__checkerPaint body::before,html.__checkerPaint body::after{visibility:hidden!important}html.__checkerPaint body *{visibility:hidden!important}html.__checkerPaint [data-checker-paint],html.__checkerPaint [data-checker-paint] *{visibility:visible!important}html.__checkerPaint [data-checker-paint][data-entity="bottle"] [data-water-capture],html.__checkerPaint [data-checker-paint][data-entity="bottle"] [data-hull]{visibility:hidden!important}'});
         const paints=async selector=>{
           let present=await page.evaluate(selector=>{
             const entity=document.querySelector(selector);if(!entity)return false;
@@ -223,20 +225,27 @@ try {
       write();return m;
     };
     await run('C7');
-    try{await page.clock.runFor(60000);check('C7.native_timers',true,'C2.console_or_page_error',{seconds:60});}
-    catch(error){result.errors.push({kind:'timer',text:error.message});check('C7.native_timers',false,'C2.console_or_page_error');}
+    try{
+      for(let second=0;second<60;second++){
+        await page.clock.runFor(1000);
+        checkWake(await page.evaluate(()=>window.playgroundState()));
+      }
+      check('C7.native_timers',true,'C2.console_or_page_error',{seconds:60});
+    }
+    catch(error){if(error instanceof Finding)throw error;result.errors.push({kind:'timer',text:error.message});check('C7.native_timers',false,'C2.console_or_page_error');}
     check('C8',input.runnerEvidence?.passed===true,'C8.runner_evidence',input.runnerEvidence||{});
     if(input.calibrationRule)await run(input.calibrationRule);
     else {
     if(input.rung===1) {
       for(const rule of ['R1a','R1b','R1c'])await run(rule);
       // Bounds/glyph identity must still hold after a drag, not only after reset.
-      const original=await page.evaluate(()=>window.playgroundState().glyphs.map(g=>({id:g.id,value:g.value})));
-      await inputReplay(true);check('R1e.retained',equal(original,await page.evaluate(()=>window.playgroundState().glyphs.map(g=>({id:g.id,value:g.value})))),'R1e.changed_glyph_identity');const m=await run('R1e');
+      const initialGlyphState=await page.evaluate(()=>window.playgroundState());checkState(initialGlyphState);
+      const original=initialGlyphState.glyphs.map(g=>({id:g.id,value:g.value}));
+      await inputReplay(true);const retainedState=await page.evaluate(()=>window.playgroundState());checkState(retainedState);check('R1e.retained',equal(original,retainedState.glyphs.map(g=>({id:g.id,value:g.value}))),'R1e.changed_glyph_identity');const m=await run('R1e');
       for(const rect of m.rects) {
         const clip={x:rect.left,y:rect.top,width:rect.right-rect.left,height:rect.bottom-rect.top};
         const png=await page.screenshot({clip,timeout:10000});
-        const hide=await page.addStyleTag({content:'[data-glyph]{color:transparent!important;text-shadow:none!important}'});
+        const hide=await page.addStyleTag({content:'[data-glyph],[data-glyph] *{color:transparent!important;-webkit-text-fill-color:transparent!important;text-shadow:none!important}'});
         const blank=await page.screenshot({clip,timeout:10000});
         check('R1e.crops',difference(png,blank)>0,'R1e.empty_glyph_crop');
         await hide.evaluate(e=>e.remove());
@@ -252,7 +261,7 @@ try {
       const isolation=await page.addStyleTag({content:'html.__checkerWater body *{visibility:hidden!important}html.__checkerWater [data-water-capture]{visibility:visible!important}'});
       await page.evaluate(()=>document.documentElement.classList.add('__checkerWater'));
       const a=await water.screenshot({timeout:10000});
-      await page.evaluate(()=>window.playgroundTest.advance(1,true));
+      checkWake(await page.evaluate(()=>{window.playgroundTest.advance(1,true);return window.playgroundState();}));
       const b=await water.screenshot({timeout:10000});
       check('R2f',colours(a)<=16 && colours(b)<=16 && foreground(a)>0 && difference(a,b)>0,'R2f.water_palette_or_animation',{colours:[colours(a),colours(b)],changedPixels:difference(a,b)});
       await page.evaluate(()=>document.documentElement.classList.remove('__checkerWater'));await isolation.evaluate(e=>e.remove());

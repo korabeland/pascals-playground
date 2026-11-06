@@ -1,0 +1,20 @@
+{
+  "changes": [
+    {
+      "file": "style.css",
+      "from": "#bottle{position:absolute;left:490px;top:40px;width:340px;height:380px;border:5px solid #77aabb;",
+      "to": "#bottle{position:absolute;left:490px;top:40px;width:340px;height:380px;border:0;"
+    },
+    {
+      "file": "style.css",
+      "from": "#bottle:before{",
+      "to": "#bottle:before{display:none!important;"
+    },
+    {
+      "file": "index.html",
+      "from": "<div id=\"bottle\" data-entity=\"bottle\"></div>",
+      "to": "<div id=\"bottle\" data-entity=\"bottle\"><i class=\"bottle-shape\"></i></div>"
+    }
+  ],
+  "append_css": ".bottle-shape{position:absolute;inset:0;border:5px solid #77aabb;border-radius:60px;pointer-events:none}"
+}

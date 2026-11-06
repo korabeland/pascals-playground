@@ -1,0 +1,21 @@
+{
+  "rung": 2,
+  "finding": "R2e.hull_boundary",
+  "changes": [
+    {
+      "file": "physics.js",
+      "from": "courseLength:50",
+      "to": "courseLength:1000000000"
+    },
+    {
+      "file": "physics.js",
+      "from": "max:[100,100]",
+      "to": "max:[90,90]"
+    },
+    {
+      "file": "physics.js",
+      "from": "Math.min(boundary.max[j]-b.radius,v)",
+      "to": "Math.min(99,v)"
+    }
+  ]
+}

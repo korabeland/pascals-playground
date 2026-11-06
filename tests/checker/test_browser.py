@@ -70,7 +70,8 @@ def factory(tmp_path_factory):
                 parent_bundle_hash=parent_record["checker"]["bundle_sha256"],
             )
         if case:
-            if change := case.get("change"):
+            changes = case.get("changes", []) + ([case["change"]] if case.get("change") else [])
+            for change in changes:
                 target = bundle / change["file"]
                 source = target.read_text()
                 assert source.count(change["from"]) == 1, change

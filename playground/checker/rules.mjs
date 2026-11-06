@@ -19,6 +19,7 @@ export function measure({rule, rung}) {
   const dist = (a,b) => Math.hypot(a[0]-b[0],a[1]-b[1]);
   const reset = (settings={}) => {
     api.reset({seed:42,...settings});const s=state();
+    if(rung>=2)wakeState(s);
     if(settings.wind)ok(equal(s.wind,settings.wind),'control.wind_not_applied');
     for(const id of Object.keys(s.boats||{})) {
       if(settings.positions?.[id])ok(dist(s.boats[id].position,settings.positions[id])<=eps,'control.position_not_applied');
@@ -26,6 +27,10 @@ export function measure({rule, rung}) {
       if(settings.headings?.[id]!==undefined)ok(Math.abs(s.boats[id].heading-settings.headings[id])<=1e-6,'control.heading_not_applied');
     }
     lastFrame=s;return s;
+  };
+  const wakeState=s=>{
+    ok(Number.isFinite(s.wake?.length)&&s.wake.length>=0&&Number.isFinite(s.wake?.fixedLimit)&&s.wake.fixedLimit>=0,'R2d.wake_state');
+    ok(s.wake.fixedLimit===wakeLimit,'R2d.wake_limit_changed');
   };
   let measuredSteps=0;
   const segmentDistance=(a,b,p)=>{
@@ -36,6 +41,7 @@ export function measure({rule, rung}) {
   const step = (dt=1/60, draw=false) => {
     const previous=lastFrame||state();measuredSteps++;api.advance(dt,draw);const s=state();
     ok(finite(s),'C7.nonfinite_state');
+    if(rung>=2)wakeState(s);
     if(rung>=2)for(const b of Object.values(s.boats))ok(
       Array.isArray(b.position)&&b.position.length===2&&b.position.every(Number.isFinite)
       &&Array.isArray(b.velocity)&&b.velocity.length===2&&b.velocity.every(Number.isFinite)
@@ -60,6 +66,7 @@ export function measure({rule, rung}) {
     api.render();if(rung>=2)rendered(s);return s;
   };
   const initial=state();
+  const wakeLimit=initial.wake?.fixedLimit;
   const L=initial.parameters?.courseLength??(initial.boundary?.max[0]-initial.boundary?.min[0]), eps=1e-6*L;
   const boats = s => Object.values(s.boats);
   const bounded = s => boats(s).every(b=>{
@@ -82,6 +89,7 @@ export function measure({rule, rung}) {
     }
   };
   try {
+    if(rung>=2)wakeState(initial);
     ok(api && typeof api.reset==='function' && typeof api.advance==='function' && typeof api.render==='function','C7.clock_interface');
     if(rule==='C7') {
       reset();seconds(60,s=>{if(rung>=2)ok(bounded(s),'R2e.hull_boundary');});ok(finite(state()),'C7.nonfinite_state');
@@ -148,10 +156,10 @@ export function measure({rule, rung}) {
       ok(heel[0]*heel[1]<0,'R2c.heel_sign');
     }
     if(rule==='R2d') {
-      reset({wind:{angle:0,strength:1}});const before=state().wake.length;
+      reset({wind:{angle:0,strength:1}});wakeState(state());const before=state().wake.length,limit=state().wake.fixedLimit;
       const moving=seconds(5);ok(moving.wake.length>before,'R2d.wake_growth');
       api.setWind({angle:0,strength:0});const stopped=seconds(20);
-      ok(stopped.wake.length<=stopped.wake.fixedLimit+1e-9,'R2d.wake_settling');
+      ok(stopped.wake.length<=limit+1e-9,'R2d.wake_settling');
     }
     if(rule==='R2e') {
       for(const wind of [{angle:0,strength:0},{angle:-Math.PI/2,strength:1},{angle:Math.PI/2,strength:1}]) {

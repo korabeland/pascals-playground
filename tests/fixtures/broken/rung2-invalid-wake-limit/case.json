@@ -1,0 +1,9 @@
+{
+  "rung": 2,
+  "finding": "R2d.wake_state",
+  "change": {
+    "file": "physics.js",
+    "from": "wake:{length:0,fixedLimit:0}",
+    "to": "wake:{length:0,fixedLimit:-1}"
+  }
+}

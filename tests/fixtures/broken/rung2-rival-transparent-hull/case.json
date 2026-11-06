@@ -1,0 +1,9 @@
+{
+  "rung": 2,
+  "finding": "render.hull_invisible",
+  "change": {
+    "file": "style.css",
+    "from": "[data-boat=\"rival\"] [data-hull]{",
+    "to": "[data-boat=\"rival\"] [data-hull]{background:transparent!important;"
+  }
+}

@@ -154,10 +154,34 @@ try {
         return await page.evaluate(()=>window.playgroundState());
       };
       const left=await pointerWind(256),right=await pointerWind(768);
-      check('R2b',!equal(left.wind,right.wind)&&left.boats.player.heel*right.boats.player.heel<0&&left.boats.player.heel!==0&&right.boats.player.heel!==0,'R2b.wind');
+      check('R2b',!equal(left.wind,right.wind),'R2b.wind');
+      check('R2b.heel',left.boats.player.heel*right.boats.player.heel<0&&left.boats.player.heel!==0&&right.boats.player.heel!==0,'R2c.heel_sign');
     }
     check('C6',!equal(control.state,active.state)&&difference(control.png,active.png)>=0.001,'C6.no_mouse_response',{changedPixels:difference(control.png,active.png)});
     const run=async rule=>{
+      if(rule==='R2a') {
+        const paintStyle=await page.addStyleTag({content:'html.__checkerPaint,html.__checkerPaint body{background:var(--checker-backdrop,#ff00ff)!important;background-image:none!important}html.__checkerPaint::before,html.__checkerPaint::after,html.__checkerPaint body::before,html.__checkerPaint body::after{visibility:hidden!important}html.__checkerPaint body *{visibility:hidden!important}html.__checkerPaint [data-checker-paint],html.__checkerPaint [data-checker-paint] *{visibility:visible!important}'});
+        const paints=async selector=>{
+          let present=await page.evaluate(selector=>{
+            const entity=document.querySelector(selector);if(!entity)return false;
+            entity.setAttribute('data-checker-paint','');document.documentElement.classList.add('__checkerPaint');return true;
+          },selector);
+          if(!present)return false;
+          const first=await page.screenshot({timeout:10000});
+          await page.evaluate(()=>document.documentElement.style.setProperty('--checker-backdrop','#00ffff'));
+          const second=await page.screenshot({timeout:10000});
+          const firstPaint=foreground(first,[255,0,255])>0,secondPaint=foreground(second,[0,255,255])>0;
+          await page.evaluate(()=>{document.documentElement.classList.remove('__checkerPaint');document.documentElement.style.removeProperty('--checker-backdrop');document.querySelectorAll('[data-checker-paint]').forEach(e=>e.removeAttribute('data-checker-paint'));});
+          return firstPaint||secondPaint;
+        };
+        try {
+          for(const id of ['player','rival'])check('R2a.paint.'+id,await paints(`[data-boat="${id}"] [data-hull]`),'render.hull_invisible');
+          check('R2a.paint.bottle',await paints('[data-entity="bottle"]'),'R2a.bottle_render');
+        } finally {
+          await page.evaluate(()=>{document.documentElement.classList.remove('__checkerPaint');document.documentElement.style.removeProperty('--checker-backdrop');document.querySelectorAll('[data-checker-paint]').forEach(e=>e.removeAttribute('data-checker-paint'));});
+          await paintStyle.evaluate(e=>e.remove());
+        }
+      }
       const m=await page.evaluate(measure,{rule,rung:input.rung});
       check(rule,m.passed,m.finding||rule,m);
       write();return m;

@@ -4,6 +4,6 @@
   "change": {
     "file": "scene.js",
     "from": "window.playgroundTest.reset();",
-    "to": "window.playgroundTest.reset();setTimeout(()=>{t=NaN;},59000);"
+    "to": "window.playgroundTest.reset();setTimeout(()=>{t=NaN;setTimeout(()=>{t=60;},500);},59250);"
   }
 }

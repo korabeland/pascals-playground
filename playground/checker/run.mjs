@@ -174,16 +174,22 @@ try {
       if(active){await page.mouse.move(512,384);await page.mouse.move(256,384);await page.mouse.move(768,384);await page.mouse.down();await page.mouse.move(568,384,{steps:10});await page.mouse.up();}
       const state=await page.evaluate(()=>{window.playgroundTest.advance(1,true);return window.playgroundState();});
       checkWake(state);
-      const glyphs=input.rung===1?await page.evaluate(()=>[...document.querySelectorAll('[data-glyph]')].map(e=>{
-        const r=e.getBoundingClientRect();return {id:e.dataset.glyph,rect:[r.left,r.top,r.right,r.bottom]};
-      }).sort((a,b)=>a.id.localeCompare(b.id))):undefined;
-      return {state,png:await page.screenshot({timeout:10000}),glyphs};
+      const renderedAngle=input.rung===1?await page.evaluate(()=>{
+        const glyphs=[...document.querySelectorAll('[data-glyph]')];let root=glyphs[0];
+        while(root&&!glyphs.every(glyph=>root.contains(glyph)))root=root.parentElement;
+        if(!root)return NaN;
+        const ancestors=[];for(let element=root;element;element=element.parentElement)ancestors.unshift(element);
+        let matrix=new DOMMatrixReadOnly();
+        for(const element of ancestors){const transform=getComputedStyle(element).transform;if(transform!=='none')matrix=matrix.multiply(new DOMMatrixReadOnly(transform));}
+        return Math.atan2(-matrix.m13,matrix.m11);
+      }):undefined;
+      return {state,png:await page.screenshot({timeout:10000}),renderedAngle};
     };
     const control=await inputReplay(false),active=await inputReplay(true);
     await capture('pointer');
     if(input.rung===1){
-      check('R1d',!equal(control.state.rotation,active.state.rotation),'R1d.rotation');
-      check('R1d.glyphs',!equal(control.glyphs,active.glyphs),'R1d.rendered_glyphs');
+      const renderedDelta=Math.atan2(Math.sin(active.renderedAngle-control.renderedAngle),Math.cos(active.renderedAngle-control.renderedAngle));
+      check('R1d',!equal(control.state.rotation,active.state.rotation)&&Number.isFinite(renderedDelta)&&Math.abs(renderedDelta)>1e-4,'R1d.rotation');
     }
     if(input.rung>=2) {
       const pointerWind=async x=>{
@@ -231,11 +237,11 @@ try {
     };
     await run('C7');
     try{
-      for(let second=0;second<60;second++){
-        await page.clock.runFor(1000);
+      for(let sample=0;sample<3600;sample++){
+        await page.clock.runFor(1000/60);
         checkWake(await page.evaluate(()=>window.playgroundState()));
       }
-      check('C7.native_timers',true,'C2.console_or_page_error',{seconds:60});
+      check('C7.native_timers',true,'C2.console_or_page_error',{seconds:60,samples:3600});
     }
     catch(error){if(error instanceof Finding)throw error;result.errors.push({kind:'timer',text:error.message});check('C7.native_timers',false,'C2.console_or_page_error');}
     check('C8',input.runnerEvidence?.passed===true,'C8.runner_evidence',input.runnerEvidence||{});

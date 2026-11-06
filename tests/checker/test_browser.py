@@ -215,6 +215,20 @@ def test_browser__glyph_ink_in_child__blanking_preserves_background(factory):
     assert checker.last_result["status"] == "passed"
 
 
+def test_browser__crosswind_checks__ignore_default_heading(factory):
+    case = {
+        "change": {
+            "file": "physics.js",
+            "from": "const heading=options.headings?.[id]??Math.PI/2,speed=",
+            "to": "const heading=options.headings?.[id]??0,speed=",
+        }
+    }
+    checker = factory(2, case)
+    assert checker.setup(), checker.last_result
+    assert all(checker.check().values()), checker.last_result
+    assert checker.last_result["status"] == "passed"
+
+
 @pytest.mark.parametrize("path", CASES, ids=lambda p: p.parent.name)
 def test_browser__one_defect_fixture__exact_expected_finding(factory, path):
     case = json.loads(path.read_text())

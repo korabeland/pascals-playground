@@ -1,0 +1,9 @@
+{
+  "rung": 1,
+  "finding": "R1d.rotation",
+  "change": {
+    "file": "scene.js",
+    "from": "root.style.transform=`rotateY(${rotation}rad)`;",
+    "to": "root.style.transform=`translateX(${rotation*100}px)`;"
+  }
+}

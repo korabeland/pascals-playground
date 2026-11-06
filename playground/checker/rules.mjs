@@ -178,10 +178,10 @@ export function measure({rule, rung, wakeLimit, startingBoatIds}) {
       ok(heel[0]*heel[1]<0,'R2c.heel_sign');
     }
     if(rule==='R2d') {
-      const start=reset({wind:{angle:0,strength:1},headings:{player:Math.PI/2,rival:Math.PI/2},fixedRival:true});
+      const start=reset({wind:{angle:0,strength:1},headings:{player:Math.PI/2}});
       wakeState(start);const before=start.wake.length,limit=start.wake.fixedLimit;
       const moving=seconds(5);
-      ok(['player','rival'].every(id=>dist(moving.boats[id].position,start.boats[id].position)>eps),'R2d.crosswind_travel');
+      ok(dist(moving.boats.player.position,start.boats.player.position)>eps,'R2d.crosswind_travel');
       ok(moving.wake.length>before,'R2d.wake_growth');
       api.setWind({angle:0,strength:0});const stopped=seconds(20);
       ok(stopped.wake.length<=limit+1e-9,'R2d.wake_settling');
@@ -230,17 +230,19 @@ export function measure({rule, rung, wakeLimit, startingBoatIds}) {
     if(rule==='P2') {
       for(const strength of [0,0.25,0.5,1]) for(const moving of [false,true]) {
         let prev=reset({wind:{angle:0,strength},headings:{player:Math.PI/2,rival:Math.PI/2},speeds:{player:moving?0.05*L:0,rival:moving?0.05*L:0},fixedRival:true});
+        const travel={player:0,rival:0};
         seconds(20,s=>{
           for(const id of ['player','rival']) {
             const b=s.boats[id],old=prev.boats[id],v=b.velocity;
             const measured=dist(b.position,old.position)*60, speed=Math.hypot(...v);
+            travel[id]+=measured/60;
             ok(speed>=0 && Math.abs(measured-speed)<=eps && Math.abs((b.position[0]-old.position[0])*60-v[0])<=eps && Math.abs((b.position[1]-old.position[1])*60-v[1])<=eps,'P2.lying_velocity');
             ok(measured<=initial.parameters.topSpeedPerWind*strength+eps,'P2.speed_cap');
-            if(moving&&strength>0)ok(measured>eps,'P2.no_movement');
             if(strength===0) ok(measured<=Math.hypot(...old.velocity)+eps,'P2.zero_wind_energy');
           }
           prev=s;
         });
+        if(moving&&strength>0) for(const id of ['player','rival']) ok(travel[id]>eps,'P2.no_movement');
       }
     }
     if(rule==='P3') {

@@ -174,22 +174,23 @@ try {
       if(active){await page.mouse.move(512,384);await page.mouse.move(256,384);await page.mouse.move(768,384);await page.mouse.down();await page.mouse.move(568,384,{steps:10});await page.mouse.up();}
       const state=await page.evaluate(()=>{window.playgroundTest.advance(1,true);return window.playgroundState();});
       checkWake(state);
-      const renderedAngle=input.rung===1?await page.evaluate(()=>{
+      const rendered=input.rung===1?await page.evaluate(()=>{
         const glyphs=[...document.querySelectorAll('[data-glyph]')];let root=glyphs[0];
         while(root&&!glyphs.every(glyph=>root.contains(glyph)))root=root.parentElement;
-        if(!root)return NaN;
+        if(!root)return {angle:NaN,glyphs:[]};
         const ancestors=[];for(let element=root;element;element=element.parentElement)ancestors.unshift(element);
         let matrix=new DOMMatrixReadOnly();
         for(const element of ancestors){const transform=getComputedStyle(element).transform;if(transform!=='none')matrix=matrix.multiply(new DOMMatrixReadOnly(transform));}
-        return Math.atan2(-matrix.m13,matrix.m11);
+        return {angle:Math.atan2(-matrix.m13,matrix.m11),glyphs:glyphs.map(glyph=>{const rect=glyph.getBoundingClientRect();return [rect.left,rect.top,rect.right,rect.bottom];})};
       }):undefined;
-      return {state,png:await page.screenshot({timeout:10000}),renderedAngle};
+      return {state,png:await page.screenshot({timeout:10000}),rendered};
     };
     const control=await inputReplay(false),active=await inputReplay(true);
     await capture('pointer');
     if(input.rung===1){
-      const renderedDelta=Math.atan2(Math.sin(active.renderedAngle-control.renderedAngle),Math.cos(active.renderedAngle-control.renderedAngle));
-      check('R1d',!equal(control.state.rotation,active.state.rotation)&&Number.isFinite(renderedDelta)&&Math.abs(renderedDelta)>1e-4,'R1d.rotation');
+      check('R1d.rendered_glyphs',!equal(control.rendered.glyphs,active.rendered.glyphs),'R1d.rendered_glyphs');
+      const renderedDelta=Math.atan2(Math.sin(active.rendered.angle-control.rendered.angle),Math.cos(active.rendered.angle-control.rendered.angle));
+      check('R1d.rotation',!equal(control.state.rotation,active.state.rotation)&&Number.isFinite(renderedDelta)&&Math.abs(renderedDelta)>1e-4,'R1d.rotation');
     }
     if(input.rung>=2) {
       const pointerWind=async x=>{

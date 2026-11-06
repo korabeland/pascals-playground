@@ -1,0 +1,22 @@
+{
+  "rung": 2,
+  "finding": "R2a.boat_set_changed",
+  "changes": [
+    {
+      "file": "physics.js",
+      "from": "boats:{},clock:0",
+      "to": "boats:{ghost:{id:'ghost',position:[50,50],velocity:[0,0],heading:0,heel:0,radius:1}},clock:0"
+    },
+    {
+      "file": "physics.js",
+      "from": "state.time+=dt;",
+      "to": "state.time+=dt;if(state.time>=0.02)delete state.boats.ghost;"
+    },
+    {
+      "file": "index.html",
+      "from": "<div data-boat=\"player\"><div data-hull></div></div>",
+      "to": "<div data-boat=\"player\"><div data-hull></div></div><div data-boat=\"ghost\"><div data-hull></div></div>"
+    }
+  ],
+  "append_css": "[data-boat=\"ghost\"]{display:none!important}"
+}

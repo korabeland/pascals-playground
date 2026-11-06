@@ -45,11 +45,13 @@ const contributes=async (selector,preserveEntities=false)=>{
   const present=await page.evaluate(selector=>!!document.querySelector(selector),selector);
   if(!present)return false;
   await page.evaluate(selector=>document.querySelector(selector).setAttribute('data-checker-contribution',''),selector);
+  const hide=preserveEntities?await page.addStyleTag({content:'[data-checker-contribution] [data-water-capture],[data-checker-contribution] [data-water-capture] *,[data-checker-contribution] [data-boat],[data-checker-contribution] [data-boat] *{visibility:hidden!important}'}):null;
   const ordinary=await page.screenshot({timeout:10000});
-  const hide=await page.addStyleTag({content:preserveEntities?'[data-checker-contribution],[data-checker-contribution] *{visibility:hidden!important}[data-checker-contribution] [data-water-capture],[data-checker-contribution] [data-hull]{visibility:visible!important}':'[data-checker-contribution]{opacity:0!important}'});
+  const suppress=await page.addStyleTag({content:'[data-checker-contribution]{opacity:0!important}'});
   try{return difference(ordinary,await page.screenshot({timeout:10000}))>0;}
   finally{
-    await hide.evaluate(e=>e.remove());
+    await hide?.evaluate(e=>e.remove());
+    await suppress?.evaluate(e=>e.remove());
     await page.evaluate(()=>document.querySelectorAll('[data-checker-contribution]').forEach(e=>e.removeAttribute('data-checker-contribution')));
   }
 };
@@ -157,6 +159,7 @@ try {
     const checkWake=s=>{
       checkState(s);
       if(input.rung>=2){
+        check('R2a.boat_set',equal(Object.keys(s.boats||{}).sort(),Object.keys(initialState.boats||{}).sort()),'R2a.boat_set_changed');
         check('R2d.wake_state',Number.isFinite(s.wake?.length)&&s.wake.length>=0&&Number.isFinite(s.wake?.fixedLimit)&&s.wake.fixedLimit>=0,'R2d.wake_state');
         check('R2d.wake_limit',s.wake.fixedLimit===wakeLimit,'R2d.wake_limit_changed');
       }
@@ -198,7 +201,7 @@ try {
         const hullSelector=id=>`[data-boat="${id.replaceAll('\\','\\\\').replaceAll('"','\\"')}"] [data-hull]`;
         for(const id of boatIds)check('R2a.composited.'+id,await contributes(hullSelector(id)),'render.hull_invisible');
         check('R2a.bottle_composited',await contributes('[data-entity="bottle"]',true),'R2a.bottle_render');
-        const paintStyle=await page.addStyleTag({content:'html.__checkerPaint,html.__checkerPaint body{background:var(--checker-backdrop,#ff00ff)!important;background-image:none!important}html.__checkerPaint::before,html.__checkerPaint::after,html.__checkerPaint body::before,html.__checkerPaint body::after{visibility:hidden!important}html.__checkerPaint body *{visibility:hidden!important}html.__checkerPaint [data-checker-paint],html.__checkerPaint [data-checker-paint] *{visibility:visible!important}html.__checkerPaint [data-checker-paint][data-entity="bottle"] [data-water-capture],html.__checkerPaint [data-checker-paint][data-entity="bottle"] [data-hull]{visibility:hidden!important}'});
+        const paintStyle=await page.addStyleTag({content:'html.__checkerPaint,html.__checkerPaint body{background:var(--checker-backdrop,#ff00ff)!important;background-image:none!important}html.__checkerPaint::before,html.__checkerPaint::after,html.__checkerPaint body::before,html.__checkerPaint body::after{visibility:hidden!important}html.__checkerPaint body *{visibility:hidden!important}html.__checkerPaint [data-checker-paint],html.__checkerPaint [data-checker-paint] *{visibility:visible!important}html.__checkerPaint [data-checker-paint][data-entity="bottle"] [data-water-capture],html.__checkerPaint [data-checker-paint][data-entity="bottle"] [data-water-capture] *,html.__checkerPaint [data-checker-paint][data-entity="bottle"] [data-boat],html.__checkerPaint [data-checker-paint][data-entity="bottle"] [data-boat] *{visibility:hidden!important}'});
         const paints=async selector=>{
           let present=await page.evaluate(selector=>{
             const entity=document.querySelector(selector);if(!entity)return false;

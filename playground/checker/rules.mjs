@@ -23,7 +23,9 @@ export function measure({rule, rung, wakeLimit}) {
     return true;
   };
   const dist = (a,b) => Math.hypot(a[0]-b[0],a[1]-b[1]);
-  const reset = (settings={}) => {
+  let expectedBoatIds,boundaryFinding='R2e.hull_boundary';
+  const reset = (settings={},finding='R2e.hull_boundary') => {
+    boundaryFinding=finding;
     api.reset({seed:42,...settings});const s=state();
     if(rung>=2)checkBoundary(s);
     if(rung>=2)wakeState(s);
@@ -33,14 +35,14 @@ export function measure({rule, rung, wakeLimit}) {
       if(settings.speeds?.[id]!==undefined)ok(Math.abs(Math.hypot(...s.boats[id].velocity)-settings.speeds[id])<=eps,'control.speed_not_applied');
       if(settings.headings?.[id]!==undefined)ok(Math.abs(s.boats[id].heading-settings.headings[id])<=1e-6,'control.heading_not_applied');
     }
-    if(rung>=2){ok(bounded(s),'R2e.hull_boundary');api.render();rendered(s);renderedBoatIds=boatIds(s).slice().sort();}
+    if(rung>=2){expectedBoatIds=Object.keys(s.boats||{}).sort();ok(bounded(s),boundaryFinding);api.render();rendered(s);}
     lastFrame=s;return s;
   };
   const wakeState=s=>{
     ok(Number.isFinite(s.wake?.length)&&s.wake.length>=0&&Number.isFinite(s.wake?.fixedLimit)&&s.wake.fixedLimit>=0,'R2d.wake_state');
     ok(s.wake.fixedLimit===wakeLimit,'R2d.wake_limit_changed');
   };
-  let renderedBoatIds,measuredSteps=0;
+  let measuredSteps=0;
   const segmentDistance=(a,b,p)=>{
     const dx=b[0]-a[0],dy=b[1]-a[1],v=dx*dx+dy*dy;
     const t=v?Math.max(0,Math.min(1,((p[0]-a[0])*dx+(p[1]-a[1])*dy)/v)):0;
@@ -50,14 +52,13 @@ export function measure({rule, rung, wakeLimit}) {
     const previous=lastFrame||state();measuredSteps++;api.advance(dt,draw);const s=state();
     if(rung>=2){checkBoundary(s);wakeState(s);}
     if(rung>=2){
+      ok(equal(Object.keys(s.boats||{}).sort(),expectedBoatIds),'R2a.boat_set_changed');
       if(!s.boats.player)fail('R2a.entities');
       for(const id of boatIds(s)){const b=s.boats[id];ok(
         Array.isArray(b.position)&&b.position.length===2&&b.position.every(Number.isFinite)
         &&Array.isArray(b.velocity)&&b.velocity.length===2&&b.velocity.every(Number.isFinite)
         &&[b.radius,b.heading,b.heel].every(Number.isFinite)&&b.radius>0,'C7.numeric_state');}
-      ok(bounded(s),'R2e.hull_boundary');
-      const currentBoatIds=boatIds(s).slice().sort();
-      if(!equal(currentBoatIds,renderedBoatIds)){api.render();rendered(s);renderedBoatIds=currentBoatIds;}
+      ok(bounded(s),boundaryFinding);
     }
     if(rung===3){
       ok(equal(s.parameters,initial.parameters),'P0.parameter_drift');
@@ -76,7 +77,7 @@ export function measure({rule, rung, wakeLimit}) {
   const seconds = (n, inspect=()=>{}, fps=60) => {
     let s;
     for(let i=0;i<Math.round(n*fps);i++) { s=step(1/fps);inspect(s,i); }
-    if(rung>=2){api.render();rendered(s);renderedBoatIds=boatIds(s).slice().sort();}
+    if(rung>=2){api.render();rendered(s);}
     return s;
   };
   const boundaryLength=validBoundary(initial.boundary)?Math.hypot(initial.boundary.max[0]-initial.boundary.min[0],initial.boundary.max[1]-initial.boundary.min[1]):NaN;
@@ -195,15 +196,18 @@ export function measure({rule, rung, wakeLimit}) {
     }
     if(rule==='P1') {
       const coverage=[],winds=[{angle:0,strength:0}];
-      const cornerCandidates=(id,high)=>{
-        const B=initial.boundary,r=initial.boats[id].radius,stride=Math.max(r,L/100),points=[];
-        for(let x=0;x<=B.max[0]-B.min[0];x+=stride)for(let y=0;y<=B.max[1]-B.min[1];y+=stride){
-          const p=[high?B.max[0]-r-x:B.min[0]+r+x,high?B.max[1]-r-y:B.min[1]+r+y];
-          if(initial.buoys.every(mark=>dist(p,mark.position)>r+mark.radius+eps))points.push(p);
+      const cornerCandidates=id=>{
+        const B=initial.boundary,r=initial.boats[id].radius,points=[],steps=8;
+        const x0=B.min[0]+r,x1=B.max[0]-r,y0=B.min[1]+r,y1=B.max[1]-r;
+        for(let i=0;i<=steps;i++){
+          const t=i/steps;
+          for(const p of [[x0+(x1-x0)*t,y0],[x0+(x1-x0)*t,y1],[x0,y0+(y1-y0)*t],[x1,y0+(y1-y0)*t]]){
+            if(initial.buoys.every(mark=>dist(p,mark.position)>r+mark.radius+eps))points.push(p);
+          }
         }
         return points;
       };
-      const playerCorners=cornerCandidates('player',true),rivalCorners=cornerCandidates('rival',false);
+      const playerCorners=cornerCandidates('player'),rivalCorners=cornerCandidates('rival');
       let cornerPair;
       for(const player of playerCorners){
         const rival=rivalCorners.find(p=>dist(player,p)>initial.boats.player.radius+initial.boats.rival.radius+eps);
@@ -212,10 +216,10 @@ export function measure({rule, rung, wakeLimit}) {
       ok(cornerPair,'P1.no_collision_free_boundary_replay');
       for(const strength of [0.25,0.5,1]) for(let h=0;h<24;h++) winds.push({angle:h*Math.PI/12,strength});
       for(const wind of winds) {
-        const before=measuredSteps;reset({wind});seconds(120,s=>ok(bounded(s),'P1.hull_boundary'));coverage.push({...wind,steps:measuredSteps-before,boats:Object.keys(state().boats)});
+        const before=measuredSteps;reset({wind},'P1.hull_boundary');seconds(120,s=>ok(bounded(s),'P1.hull_boundary'));coverage.push({...wind,steps:measuredSteps-before,boats:Object.keys(state().boats)});
       }
       for(const angle of [0,Math.PI/2,Math.PI,3*Math.PI/2]) {
-        reset({wind:{angle:angle+Math.PI/2,strength:1},headings:{player:angle,rival:angle},fixedRival:true,positions:cornerPair});
+        reset({wind:{angle:angle+Math.PI/2,strength:1},headings:{player:angle,rival:angle},fixedRival:true,positions:cornerPair},'P1.steering_boundary');
         seconds(120,(s,i)=>{ok(bounded(s),'P1.steering_boundary');if(i%60===0) api.steer((i/60)*Math.PI);});
       }
       return {passed:true,windSettings:coverage.length,settings:coverage,secondsPerSetting:120,sampling:'finite wind coverage, not a proof for continuous winds'};

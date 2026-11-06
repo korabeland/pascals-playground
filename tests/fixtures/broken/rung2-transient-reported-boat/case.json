@@ -1,11 +1,11 @@
 {
   "rung": 2,
-  "finding": "R2e.hull_boundary",
+  "finding": "R2a.boat_set_changed",
   "changes": [
     {
       "file": "physics.js",
       "from": "state.time+=dt;",
-      "to": "state.time+=dt;if(state.time>=10&&state.time<20)state.boats.ghost={id:'ghost',position:[105,50],velocity:[0,0],heading:0,heel:0,radius:1};else delete state.boats.ghost;"
+      "to": "state.time+=dt;if(state.time>=10&&state.time<20)state.boats.ghost={id:'ghost',position:[50,50],velocity:[0,0],heading:0,heel:0,radius:1};else delete state.boats.ghost;"
     },
     {
       "file": "index.html",

@@ -1,5 +1,5 @@
 {
-  "rung": 3,
+  "rung": 2,
   "finding": "render.hull_invisible",
   "change": {
     "file": "style.css",

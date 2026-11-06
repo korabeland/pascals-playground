@@ -12,7 +12,8 @@ export function measure({rule, rung, wakeLimit}) {
   };
   const canonical=value=>Array.isArray(value)?value.map(canonical):value&&typeof value==='object'?Object.fromEntries(Object.keys(value).sort().map(k=>[k,canonical(value[k])])):value;
   const equal = (a,b) => JSON.stringify(canonical(a))===JSON.stringify(canonical(b));
-  const boatIds=rung===3?['player','rival']:['player'];
+  const initial=state();
+  const boatIds=rung===3?['player','rival']:['player',...Object.keys(initial.boats||{}).filter(id=>id!=='player')];
   const validBoundary=b=>b&&Array.isArray(b.min)&&b.min.length===2&&Array.isArray(b.max)&&b.max.length===2
     &&[...b.min,...b.max].every(v=>typeof v==='number'&&Number.isFinite(v));
   const checkBoundary=s=>ok(validBoundary(s?.boundary),'R2e.boundary_state');
@@ -70,7 +71,6 @@ export function measure({rule, rung, wakeLimit}) {
     for(let i=0;i<Math.round(n*fps);i++) { s=step(1/fps);inspect(s,i); }
     api.render();if(rung>=2)rendered(s);return s;
   };
-  const initial=state();
   const L=initial.parameters?.courseLength??(validBoundary(initial.boundary)?initial.boundary.max[0]-initial.boundary.min[0]:NaN), eps=1e-6*L;
   const boats = s => boatIds.map(id=>s.boats[id]).filter(Boolean);
   const bounded = s => boats(s).every(b=>{
@@ -187,8 +187,8 @@ export function measure({rule, rung, wakeLimit}) {
         const before=measuredSteps;reset({wind});seconds(120,s=>ok(bounded(s),'P1.hull_boundary'));coverage.push({...wind,steps:measuredSteps-before,boats:Object.keys(state().boats)});
       }
       for(const angle of [0,Math.PI/2,Math.PI,3*Math.PI/2]) {
-        const B=initial.boundary, r=initial.boats.player.radius;
-        reset({wind:{angle:angle+Math.PI/2,strength:1},headings:{player:angle,rival:angle},fixedRival:true,positions:{player:[B.max[0]-r,B.max[1]-r],rival:[B.min[0]+r,B.min[1]+r]}});
+        const B=initial.boundary, playerRadius=initial.boats.player.radius, rivalRadius=initial.boats.rival.radius;
+        reset({wind:{angle:angle+Math.PI/2,strength:1},headings:{player:angle,rival:angle},fixedRival:true,positions:{player:[B.max[0]-playerRadius,B.max[1]-playerRadius],rival:[B.min[0]+rivalRadius,B.min[1]+rivalRadius]}});
         seconds(120,(s,i)=>{ok(bounded(s),'P1.steering_boundary');if(i%60===0) api.steer((i/60)*Math.PI);});
       }
       return {passed:true,windSettings:coverage.length,settings:coverage,secondsPerSetting:120,sampling:'finite wind coverage, not a proof for continuous winds'};

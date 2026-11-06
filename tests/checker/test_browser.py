@@ -176,6 +176,20 @@ def test_browser__object_key_order_does_not_change_wind_equality(factory):
     assert checker.last_result["status"] == "passed"
 
 
+def test_browser__unequal_boat_radii__boundary_replays_use_each_radius(factory):
+    case = {
+        "change": {
+            "file": "physics.js",
+            "from": "radius:1};",
+            "to": "radius:id==='rival'?2:1};",
+        }
+    }
+    checker = factory(3, case)
+    assert checker.setup(), checker.last_result
+    assert all(checker.check().values()), checker.last_result
+    assert checker.last_result["status"] == "passed"
+
+
 @pytest.mark.parametrize("path", CASES, ids=lambda p: p.parent.name)
 def test_browser__one_defect_fixture__exact_expected_finding(factory, path):
     case = json.loads(path.read_text())

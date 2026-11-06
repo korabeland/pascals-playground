@@ -40,15 +40,17 @@ const capture=async label=>{
   }
   return png;
 };
-const contributes=async selector=>{
+const contributes=async (selector,ownOnly=false)=>{
   const present=await page.evaluate(selector=>!!document.querySelector(selector),selector);
   if(!present)return false;
-  const ordinary=await page.screenshot({timeout:10000});
   await page.evaluate(selector=>document.querySelector(selector).setAttribute('data-checker-contribution',''),selector);
+  const descendants=ownOnly?await page.addStyleTag({content:'[data-checker-contribution] *{visibility:hidden!important}'}):null;
+  const ordinary=await page.screenshot({timeout:10000});
   const hide=await page.addStyleTag({content:'[data-checker-contribution]{opacity:0!important}'});
   try{return difference(ordinary,await page.screenshot({timeout:10000}))>0;}
   finally{
     await hide.evaluate(e=>e.remove());
+    await descendants?.evaluate(e=>e.remove());
     await page.evaluate(()=>document.querySelectorAll('[data-checker-contribution]').forEach(e=>e.removeAttribute('data-checker-contribution')));
   }
 };
@@ -165,11 +167,17 @@ try {
       if(active){await page.mouse.move(512,384);await page.mouse.move(256,384);await page.mouse.move(768,384);await page.mouse.down();await page.mouse.move(568,384,{steps:10});await page.mouse.up();}
       const state=await page.evaluate(()=>{window.playgroundTest.advance(1,true);return window.playgroundState();});
       checkWake(state);
-      return {state,png:await page.screenshot({timeout:10000})};
+      const glyphs=input.rung===1?await page.evaluate(()=>[...document.querySelectorAll('[data-glyph]')].map(e=>{
+        const r=e.getBoundingClientRect();return {id:e.dataset.glyph,rect:[r.left,r.top,r.right,r.bottom]};
+      }).sort((a,b)=>a.id.localeCompare(b.id))):undefined;
+      return {state,png:await page.screenshot({timeout:10000}),glyphs};
     };
     const control=await inputReplay(false),active=await inputReplay(true);
     await capture('pointer');
-    if(input.rung===1)check('R1d',!equal(control.state.rotation,active.state.rotation),'R1d.rotation');
+    if(input.rung===1){
+      check('R1d',!equal(control.state.rotation,active.state.rotation),'R1d.rotation');
+      check('R1d.glyphs',!equal(control.glyphs,active.glyphs),'R1d.rendered_glyphs');
+    }
     if(input.rung>=2) {
       const pointerWind=async x=>{
         checkWake(await page.evaluate(()=>{window.playgroundTest.reset({seed:42,headings:{player:0,rival:0}});return window.playgroundState();}));
@@ -184,10 +192,11 @@ try {
     check('C6',!equal(control.state,active.state)&&difference(control.png,active.png)>=0.001,'C6.no_mouse_response',{changedPixels:difference(control.png,active.png)});
     const run=async rule=>{
       if(rule==='R2a') {
-        const boatIds=input.rung===3?['player','rival']:['player'];
-        for(const id of boatIds)check('R2a.composited.'+id,await contributes(`[data-boat="${id}"] [data-hull]`),'render.hull_invisible');
-        check('R2a.bottle_composited',await contributes('[data-entity="bottle"]'),'R2a.bottle_render');
-        const paintStyle=await page.addStyleTag({content:'html.__checkerPaint,html.__checkerPaint body{background:var(--checker-backdrop,#ff00ff)!important;background-image:none!important}html.__checkerPaint::before,html.__checkerPaint::after,html.__checkerPaint body::before,html.__checkerPaint body::after{visibility:hidden!important}html.__checkerPaint body *{visibility:hidden!important}html.__checkerPaint [data-checker-paint],html.__checkerPaint [data-checker-paint] *{visibility:visible!important}'});
+        const boatIds=input.rung===3?['player','rival']:['player',...Object.keys(initialState.boats||{}).filter(id=>id!=='player')];
+        const hullSelector=id=>`[data-boat="${id.replaceAll('\\','\\\\').replaceAll('"','\\"')}"] [data-hull]`;
+        for(const id of boatIds)check('R2a.composited.'+id,await contributes(hullSelector(id)),'render.hull_invisible');
+        check('R2a.bottle_composited',await contributes('[data-entity="bottle"]',true),'R2a.bottle_render');
+        const paintStyle=await page.addStyleTag({content:'html.__checkerPaint,html.__checkerPaint body{background:var(--checker-backdrop,#ff00ff)!important;background-image:none!important}html.__checkerPaint::before,html.__checkerPaint::after,html.__checkerPaint body::before,html.__checkerPaint body::after{visibility:hidden!important}html.__checkerPaint body *{visibility:hidden!important}html.__checkerPaint [data-checker-paint]{visibility:visible!important}'});
         const paints=async selector=>{
           let present=await page.evaluate(selector=>{
             const entity=document.querySelector(selector);if(!entity)return false;
@@ -202,7 +211,7 @@ try {
           return firstPaint||secondPaint;
         };
         try {
-          for(const id of boatIds)check('R2a.paint.'+id,await paints(`[data-boat="${id}"] [data-hull]`),'render.hull_invisible');
+          for(const id of boatIds)check('R2a.paint.'+id,await paints(hullSelector(id)),'render.hull_invisible');
           check('R2a.paint.bottle',await paints('[data-entity="bottle"]'),'R2a.bottle_render');
         } finally {
           await page.evaluate(()=>{document.documentElement.classList.remove('__checkerPaint');document.documentElement.style.removeProperty('--checker-backdrop');document.querySelectorAll('[data-checker-paint]').forEach(e=>e.removeAttribute('data-checker-paint'));});

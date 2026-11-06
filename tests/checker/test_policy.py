@@ -111,6 +111,14 @@ def test_limits__missing_or_breached_supervisor_evidence__fails(rig, defect):
     assert runner_evidence(record)["passed"] is False
 
 
+def test_limits__healthy_swap_decrease__passes(rig):
+    record = rig(actions=(Request("synthetic request"), Tool("write", "file", "data")))
+    trace = record["resources"]["trace"]
+    trace[0]["swap_gib"] = 1.0
+    trace[-1]["swap_gib"] = 0.4
+    assert runner_evidence(record)["passed"]
+
+
 def test_checker__no_host__setup_failure_not_pass_or_failure_charge(rig, tmp_path):
     record = rig(checker_setup=False)
     checker = BrowserChecker(

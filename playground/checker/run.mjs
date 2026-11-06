@@ -22,6 +22,8 @@ function memory() {
   result.resources.trace.push({seconds:process.uptime(),toolGiB:gib});
 }
 const write=()=>fs.writeFileSync(path.join(output,'results.json'),JSON.stringify(result,null,2)+'\n',{mode:0o600});
+const canonical=value=>Array.isArray(value)?value.map(canonical):value&&typeof value==='object'?Object.fromEntries(Object.keys(value).sort().map(k=>[k,canonical(value[k])])):value;
+const equal=(a,b)=>JSON.stringify(canonical(a))===JSON.stringify(canonical(b));
 const stop=async()=>{try{await browser?.close();}finally{await server?.kill();}};
 const watchdog=setTimeout(async()=>{deadlineExpired=true;result.findings.push(result.status==='setup_failure'?'C1.setup_failure':'C7.timeout');clearInterval(memoryTimer);await server?.kill();result.browser_reaped=true;result.completed=true;write();process.exit(2);},180000);
 process.on('SIGTERM',async()=>{result.findings.push('checker.cancelled');write();await server?.kill();process.exit(2);});
@@ -143,9 +145,18 @@ try {
     };
     const control=await inputReplay(false),active=await inputReplay(true);
     await capture('pointer');
-    if(input.rung===1)check('R1d',JSON.stringify(control.state.rotation)!==JSON.stringify(active.state.rotation),'R1d.rotation');
-    if(input.rung>=2)check('R2b',JSON.stringify(control.state.wind)!==JSON.stringify(active.state.wind),'R2b.wind');
-    check('C6',JSON.stringify(control.state)!==JSON.stringify(active.state)&&difference(control.png,active.png)>=0.001,'C6.no_mouse_response',{changedPixels:difference(control.png,active.png)});
+    if(input.rung===1)check('R1d',!equal(control.state.rotation,active.state.rotation),'R1d.rotation');
+    if(input.rung>=2) {
+      const pointerWind=async x=>{
+        await page.evaluate(()=>window.playgroundTest.reset({seed:42,headings:{player:0,rival:0}}));
+        await page.mouse.move(512,384);await page.mouse.move(x,384);
+        await page.evaluate(()=>window.playgroundTest.advance(1,true));
+        return await page.evaluate(()=>window.playgroundState());
+      };
+      const left=await pointerWind(256),right=await pointerWind(768);
+      check('R2b',!equal(left.wind,right.wind)&&left.boats.player.heel*right.boats.player.heel<0&&left.boats.player.heel!==0&&right.boats.player.heel!==0,'R2b.wind');
+    }
+    check('C6',!equal(control.state,active.state)&&difference(control.png,active.png)>=0.001,'C6.no_mouse_response',{changedPixels:difference(control.png,active.png)});
     const run=async rule=>{
       const m=await page.evaluate(measure,{rule,rung:input.rung});
       check(rule,m.passed,m.finding||rule,m);
@@ -161,10 +172,14 @@ try {
       for(const rule of ['R1a','R1b','R1c'])await run(rule);
       // Bounds/glyph identity must still hold after a drag, not only after reset.
       const original=await page.evaluate(()=>window.playgroundState().glyphs.map(g=>({id:g.id,value:g.value})));
-      await inputReplay(true);check('R1e.retained',JSON.stringify(original)===JSON.stringify(await page.evaluate(()=>window.playgroundState().glyphs.map(g=>({id:g.id,value:g.value})))),'R1e.changed_glyph_identity');const m=await run('R1e');
+      await inputReplay(true);check('R1e.retained',equal(original,await page.evaluate(()=>window.playgroundState().glyphs.map(g=>({id:g.id,value:g.value})))),'R1e.changed_glyph_identity');const m=await run('R1e');
       for(const rect of m.rects) {
-        const png=await page.screenshot({clip:{x:rect.left,y:rect.top,width:rect.right-rect.left,height:rect.bottom-rect.top},timeout:10000});
-        check('R1e.crops',foreground(png)>0,'R1e.empty_glyph_crop');
+        const clip={x:rect.left,y:rect.top,width:rect.right-rect.left,height:rect.bottom-rect.top};
+        const png=await page.screenshot({clip,timeout:10000});
+        const hide=await page.addStyleTag({content:'[data-glyph]{color:transparent!important;text-shadow:none!important}'});
+        const blank=await page.screenshot({clip,timeout:10000});
+        check('R1e.crops',difference(png,blank)>0,'R1e.empty_glyph_crop');
+        await hide.evaluate(e=>e.remove());
       }
     }
     if(input.rung>=2) {
@@ -172,7 +187,7 @@ try {
       const water=page.locator('[data-water-capture]');
       check('R2f.present',await water.count()===1,'R2f.missing_water');
       await page.evaluate(()=>window.playgroundTest.reset({seed:42}));
-      check('R2f.visible',await water.isVisible()&&await water.evaluate(e=>+getComputedStyle(e).opacity>0),'R2f.missing_water');
+      check('R2f.visible',await water.isVisible()&&await water.evaluate(e=>{for(let n=e;n;n=n.parentElement){const s=getComputedStyle(n);if(s.display==='none'||s.visibility!=='visible'||+s.opacity===0)return false;}return true;}),'R2f.missing_water');
       const isolation=await page.addStyleTag({content:'html.__checkerWater body *{visibility:hidden!important}html.__checkerWater [data-water-capture]{visibility:visible!important}'});
       await page.evaluate(()=>document.documentElement.classList.add('__checkerWater'));
       const a=await water.screenshot({timeout:10000});

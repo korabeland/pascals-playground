@@ -54,8 +54,9 @@ def runner_evidence(record):
                 failures.append("memory/power envelope")
             for previous in trace[:i]:
                 if (
-                    abs(reading["at"] - previous["at"]) <= 30
-                    and abs(reading["swap_gib"] - previous["swap_gib"]) >= 0.5
+                    reading["at"] >= previous["at"]
+                    and 0 <= reading["at"] - previous["at"] <= 30
+                    and reading["swap_gib"] - previous["swap_gib"] >= 0.5
                 ):
                     failures.append("swap growth")
         pending = {}

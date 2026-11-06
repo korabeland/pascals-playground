@@ -1,0 +1,9 @@
+{
+  "rung": 2,
+  "finding": "R2a.bottle_render",
+  "change": {
+    "file": "style.css",
+    "from": "#bottle{",
+    "to": "#bottle{opacity:0;"
+  }
+}

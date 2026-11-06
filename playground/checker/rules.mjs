@@ -10,7 +10,12 @@ export function measure({rule, rung}) {
     if(x && typeof x==='object') return Object.values(x).every(finite);
     return true;
   };
-  const equal = (a,b) => JSON.stringify(a)===JSON.stringify(b);
+  const canonical=value=>Array.isArray(value)?value.map(canonical):value&&typeof value==='object'?Object.fromEntries(Object.keys(value).sort().map(k=>[k,canonical(value[k])])):value;
+  const equal = (a,b) => JSON.stringify(canonical(a))===JSON.stringify(canonical(b));
+  const painted=e=>{
+    for(let n=e;n;n=n.parentElement){const s=getComputedStyle(n);if(s.display==='none'||s.visibility!=='visible'||+s.opacity===0)return false;}
+    return true;
+  };
   const dist = (a,b) => Math.hypot(a[0]-b[0],a[1]-b[1]);
   const reset = (settings={}) => {
     api.reset({seed:42,...settings});const s=state();
@@ -68,10 +73,10 @@ export function measure({rule, rung}) {
       const m=e.computedStyleMap().get("transform").toMatrix();
       ok(Math.abs((m.m41-512)/3-b.position[0])<=eps && Math.abs((384-m.m42)/3-b.position[1])<=eps,'render.lying_position');
       const hull=e.querySelector('[data-hull]');ok(hull,'render.hull_missing');
-      const hs=getComputedStyle(hull),hr=hull.getBoundingClientRect();
+      const hr=hull.getBoundingClientRect();
       const bottle=document.querySelector('[data-entity="bottle"]');ok(bottle,'R2a.bottle_render');const br=bottle.getBoundingClientRect();
       ok(hr.left>=br.left&&hr.top>=br.top&&hr.right<=br.right&&hr.bottom<=br.bottom,'render.hull_outside_bottle');
-      ok(hs.display!=='none' && hs.visibility==='visible' && +hs.opacity>0 && hr.width>0 && hr.height>0 && hr.left>=0 && hr.top>=0 && hr.right<=1024 && hr.bottom<=768,'render.hull_invisible');
+      ok(painted(hull) && hr.width>0 && hr.height>0 && hr.left>=0 && hr.top>=0 && hr.right<=1024 && hr.bottom<=768,'render.hull_invisible');
       const hm=hull.computedStyleMap().get("transform").toMatrix();
       ok(Math.abs(Math.atan2(hm.b,hm.a)-b.heel)<1e-6,'render.lying_heel');
     }
@@ -124,7 +129,7 @@ export function measure({rule, rung}) {
         const e=document.querySelector(`[data-glyph="${g.id}"]`);ok(e,'R1e.missing_glyph');
         ok(e.textContent===String(g.value),'R1e.wrong_glyph');
         const style=getComputedStyle(e),r=e.getBoundingClientRect();
-        ok(style.visibility==='visible' && +style.opacity>0 && r.width>0 && r.height>0 && r.left>=0 && r.top>=0 && r.right<=1024 && r.bottom<=768,'R1e.glyph_bounds');
+        ok(painted(e) && r.width>0 && r.height>0 && r.left>=0 && r.top>=0 && r.right<=1024 && r.bottom<=768,'R1e.glyph_bounds');
         for(const a of rects) ok(r.right<=a.left || a.right<=r.left || r.bottom<=a.top || a.bottom<=r.top,'R1e.overlap');
         rects.push({left:r.left,top:r.top,right:r.right,bottom:r.bottom});
       }
@@ -132,7 +137,7 @@ export function measure({rule, rung}) {
     }
     if(rule==='R2a') {
       const s=reset();const bottle=document.querySelector('[data-entity="bottle"]');
-      ok(bottle && bottle.getBoundingClientRect().width>0 && bottle.getBoundingClientRect().height>0 && getComputedStyle(bottle).visibility==='visible'&&+getComputedStyle(bottle).opacity>0,'R2a.bottle_render');ok(['bottle','water','wind','wake','boats'].every(k=>s[k]!=null) && s.boats.player,'R2a.entities');rendered(s);
+      ok(bottle && bottle.getBoundingClientRect().width>0 && bottle.getBoundingClientRect().height>0 && painted(bottle),'R2a.bottle_render');ok(['bottle','water','wind','wake','boats'].every(k=>s[k]!=null) && s.boats.player,'R2a.entities');rendered(s);
     }
     if(rule==='R2c') {
       const heel=[];

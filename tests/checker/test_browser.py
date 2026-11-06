@@ -158,6 +158,20 @@ def test_browser__known_good_rungs__all_rules_pass_and_private_evidence_saved(fa
     assert_evidence(result)
 
 
+def test_browser__object_key_order_does_not_change_wind_equality(factory):
+    case = {
+        "change": {
+            "file": "physics.js",
+            "from": "wind:options.wind||{angle:0,strength:1}",
+            "to": "wind:options.wind?{strength:options.wind.strength,angle:options.wind.angle}:{strength:1,angle:0}",
+        }
+    }
+    checker = factory(2, case)
+    assert checker.setup(), checker.last_result
+    assert all(checker.check().values()), checker.last_result
+    assert checker.last_result["status"] == "passed"
+
+
 @pytest.mark.parametrize("path", CASES, ids=lambda p: p.parent.name)
 def test_browser__one_defect_fixture__exact_expected_finding(factory, path):
     case = json.loads(path.read_text())

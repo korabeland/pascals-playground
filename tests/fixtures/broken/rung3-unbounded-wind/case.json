@@ -1,0 +1,10 @@
+{
+  "rung": 3,
+  "finding": "P1.hull_boundary",
+  "change": {
+    "file": "physics.js",
+    "from": "p=p.map((v,j)=>Math.max(boundary.min[j]+b.radius,Math.min(boundary.max[j]-b.radius,v)));",
+    "to": "if(!(state.wind.angle===Math.PI/12&&state.wind.strength===1))p=p.map((v,j)=>Math.max(boundary.min[j]+b.radius,Math.min(boundary.max[j]-b.radius,v)));"
+  },
+  "calibration_rule": "P1"
+}

@@ -1,0 +1,9 @@
+{
+  "rung": 2,
+  "finding": "R2b.wind",
+  "change": {
+    "file": "scene.js",
+    "from": "setWind({angle:(event.clientX/1024-0.5)*2*Math.PI,strength:1});",
+    "to": "setWind({angle:0.8,strength:1});"
+  }
+}

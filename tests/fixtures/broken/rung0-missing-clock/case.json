@@ -1,0 +1,9 @@
+{
+  "rung": 0,
+  "finding": "C7.clock_interface",
+  "change": {
+    "file": "scene.js",
+    "from": "window.playgroundTest.reset();",
+    "to": "window.playgroundTest.reset();delete window.playgroundTest;"
+  }
+}

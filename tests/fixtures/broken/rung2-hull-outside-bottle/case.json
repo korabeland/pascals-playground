@@ -1,0 +1,9 @@
+{
+  "rung": 2,
+  "finding": "R2e.hull_boundary",
+  "change": {
+    "file": "physics.js",
+    "from": "p=p.map((v,j)=>Math.max(boundary.min[j]+b.radius,Math.min(boundary.max[j]-b.radius,v)));",
+    "to": "p=p.map(v=>v);"
+  }
+}

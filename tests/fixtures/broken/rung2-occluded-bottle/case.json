@@ -1,0 +1,5 @@
+{
+  "rung": 2,
+  "finding": "R2a.bottle_render",
+  "append_css": "[data-water-capture]{left:470px!important;top:0!important;width:380px!important;height:450px!important;background:#000!important;z-index:10!important}[data-boat]{z-index:11!important}"
+}

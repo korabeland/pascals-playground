@@ -72,6 +72,7 @@ class Spec:
     approval: Approval | None = None
     admission_reference: str | None = None
     parent_attempt: str | None = None
+    parent_bundle_hash: str | None = None
     shelf_manifest: tuple[tuple[str, str], ...] = ()
     skill_hashes: tuple[tuple[str, str], ...] = ()
     previous_errors: tuple[str, ...] = ()

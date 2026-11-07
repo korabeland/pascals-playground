@@ -1,0 +1,5 @@
+{
+  "rung": 2,
+  "finding": "render.hull_invisible",
+  "append_css": "[data-boat=\"player\"] [data-hull]{background:transparent!important}"
+}

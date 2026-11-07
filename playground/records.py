@@ -120,7 +120,7 @@ class Records:
                 "network_log": [],
                 "tool_policies": [],
                 "research_fetches": [],
-                "page_checker": "not built in P1",
+                "page_checker": "not yet run",
             },
             "time": {"start": times(now), "end": None, "interruption": None},
             "resources": {
@@ -136,6 +136,7 @@ class Records:
             "brief_and_inputs": {
                 "brief": spec.brief,
                 "brief_hash": digest(spec.brief),
+                "parent_bundle_hash": spec.parent_bundle_hash,
                 "shelf_manifest": spec.shelf_manifest,
                 "skill_hashes": spec.skill_hashes,
                 "previous_errors": spec.previous_errors,
@@ -277,6 +278,8 @@ class Records:
                 record["resources"]["requests" if kind == "request" else "tool_calls"] += 1
             elif kind == "checker":
                 record["checker"] = data
+                if data.get("version") == "p3-deterministic-v1":
+                    record["local_only_proof"]["page_checker"] = data.get("private_round")
             elif kind == "elapsed":
                 record["resources"]["elapsed_seconds"] = data
             elif kind == "network_policy":
@@ -321,7 +324,11 @@ class Records:
             "counts_as_failure": outcome == "failed" and record["identity"]["scored"],
         }
         record["written_grade"] = f"{outcome}: {reason}. " + (
-            "The deterministic P1 service checks passed; no page was built or judged."
+            (
+                "The deterministic browser checks passed; see the private checker round."
+                if record["checker"]["version"] == "p3-deterministic-v1"
+                else "The deterministic P1 service checks passed; no page was built or judged."
+            )
             if outcome == "passed"
             else f"The run stopped at {reason}; inspect the recorded inputs and trace before retrying."
         )

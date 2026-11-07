@@ -1,0 +1,10 @@
+{
+  "rung": 3,
+  "finding": "P4.heel_strength",
+  "change": {
+    "file": "physics.js",
+    "from": "b.heel=Math.sin(state.wind.angle-b.heading)*state.wind.strength*0.25;",
+    "to": "b.heel=Math.sin(state.wind.angle-b.heading)*(state.wind.strength===0.5?0.01:state.wind.strength*0.25);"
+  },
+  "calibration_rule": "P4"
+}

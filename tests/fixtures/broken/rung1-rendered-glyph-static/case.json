@@ -1,0 +1,9 @@
+{
+  "rung": 1,
+  "finding": "R1d.rendered_glyphs",
+  "change": {
+    "file": "scene.js",
+    "from": "const render=()=>{root.style.transform=`rotateY(${rotation}rad)`;};",
+    "to": "const render=()=>{root.style.transform='rotateY(0rad)';document.body.style.background=rotation===0?'#000':'#123';};"
+  }
+}

@@ -1,0 +1,9 @@
+{
+  "rung": 2,
+  "finding": "R2e.boundary_drift",
+  "change": {
+    "file": "physics.js",
+    "from": "export function snapshot(){return clone(state);}",
+    "to": "export function snapshot(){const reported=clone(state);if(reported.time>1)reported.boundary.max=[101,100];return reported;}"
+  }
+}

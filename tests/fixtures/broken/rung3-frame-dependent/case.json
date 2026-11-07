@@ -1,0 +1,10 @@
+{
+  "rung": 3,
+  "finding": "P6.frame_rate",
+  "change": {
+    "file": "physics.js",
+    "from": "accumulator+=seconds;",
+    "to": "accumulator+=1/60;"
+  },
+  "calibration_rule": "P6"
+}

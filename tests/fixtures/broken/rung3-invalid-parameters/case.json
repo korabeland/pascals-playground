@@ -1,0 +1,10 @@
+{
+  "rung": 3,
+  "finding": "P0.parameters",
+  "calibration_rule": "P0",
+  "change": {
+    "file": "physics.js",
+    "from": "noGoAngle:Math.PI/4",
+    "to": "noGoAngle:0.8"
+  }
+}

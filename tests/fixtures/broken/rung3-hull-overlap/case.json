@@ -1,0 +1,10 @@
+{
+  "rung": 3,
+  "finding": "P10.hull_overlap",
+  "change": {
+    "file": "physics.js",
+    "from": "if(sweptCircle([old.player.position[0]-old.rival.position[0],old.player.position[1]-old.rival.position[1]],[next.player[0]-next.rival[0],next.player[1]-next.rival[1]],[0,0],old.player.radius+old.rival.radius))",
+    "to": "if(false)"
+  },
+  "calibration_rule": "P10"
+}

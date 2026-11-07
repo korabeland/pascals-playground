@@ -1,0 +1,10 @@
+{
+  "rung": 3,
+  "finding": "P10.static_rival",
+  "change": {
+    "file": "physics.js",
+    "from": "next[id]=p;",
+    "to": "next[id]=id==='rival'?clone(b.position):p;"
+  },
+  "calibration_rule": "P10"
+}

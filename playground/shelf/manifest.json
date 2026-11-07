@@ -1,0 +1,69 @@
+{
+  "schema": 1,
+  "three_version": "0.180.0",
+  "files": {
+    "ATTRIBUTION.md": "73c0191ce778da68cf4146f8e5141b5ff9e8a5a80d907643ab3dc510ef868d7e",
+    "skills/agent-browser/SKILL.md": "9f435b6deaf3df3588a6f1d9eb0add9f710fee98f6aa78547012d6c52178ca4e",
+    "skills/creative-ideation/SKILL.md": "6798b609f08c5b7f57ccdc7ee506f85ce5f11453ddb81d7186daa607808c4177",
+    "skills/grounded-citations/SKILL.md": "b8776015af7a1f2c92724a9337b988f8eeba3762d01cced138173d9e2d5755c1",
+    "skills/last30days/SKILL.md": "fb3c5744fc1f40ff291742cd3bf011e50ffcc1b2c5b661bb10e54ca39f8d729e",
+    "skills/playground-safety/SKILL.md": "1e9dd3fbd49eb103b1d6f8e03011b45ece84197da1d0a6253d3fa08ad97f6d77",
+    "skills/threejs/SKILL.md": "809a113f82ccd6ca3516c80a909e12250b563c9b228373160cc19abf008020e0",
+    "skills/web-research/SKILL.md": "211404587cfef1a3306b6bd6ab3858b2fd55cd36dcf08858656444d1e3a375fe",
+    "skills/writing-plans/SKILL.md": "d8133cb1592a38cb7adb80734f024a9391b9f099c73b98873e883e90ffd66122",
+    "three/LICENSE": "bfe119ea4fd413f5f7ca3fcd63adb0c4a073ed39daa2fe7d3e6b769e21272601",
+    "three/package.json": "aa42494664dba4cf76d89c6975ee38321a402f09a048672e190bad6f13beec93",
+    "three/three.core.min.js": "61ba0df005b05991361d040d8ff670e1aadfd0ce7aeebd1fdb0725957a8957de",
+    "three/three.module.min.js": "e2b5ee6bccd38fd6d8a2428546b83c5f2426d84b152ef82be8055556e3b40eb6"
+  },
+  "skills": {
+    "threejs": {
+      "version": "5ea1661a0e05d82b054553daaa6baf6d0233c33c",
+      "source": "https://github.com/MengTo/Skills/tree/5ea1661a0e05d82b054553daaa6baf6d0233c33c/agent-skills/web-design/threejs",
+      "path": "skills/threejs/SKILL.md",
+      "licence": "MIT (upstream declaration); original compact adaptation"
+    },
+    "agent-browser": {
+      "version": "0.27.0",
+      "source": "~/.agents/skills/agent-browser/SKILL.md",
+      "path": "skills/agent-browser/SKILL.md",
+      "licence": "MIT (upstream declaration); original compact adaptation"
+    },
+    "writing-plans": {
+      "version": "1.1.0",
+      "source": "~/.hermes/skills/software-development/writing-plans/SKILL.md",
+      "path": "skills/writing-plans/SKILL.md",
+      "licence": "MIT (upstream declaration); original compact adaptation"
+    },
+    "web-research": {
+      "version": "1.0.0",
+      "source": "~/.hermes/skills/research/web-research/SKILL.md",
+      "path": "skills/web-research/SKILL.md",
+      "licence": "MIT (upstream declaration); original compact adaptation"
+    },
+    "grounded-citations": {
+      "version": "1.2.0",
+      "source": "~/.hermes/skills/research/grounded-citations/SKILL.md",
+      "path": "skills/grounded-citations/SKILL.md",
+      "licence": "MIT (upstream declaration); original compact adaptation"
+    },
+    "last30days": {
+      "version": "3.3.0",
+      "source": "~/.hermes/skills/last30days-skill/SKILL.md",
+      "path": "skills/last30days/SKILL.md",
+      "licence": "MIT (upstream declaration); original compact adaptation"
+    },
+    "creative-ideation": {
+      "version": "1.0.0",
+      "source": "~/.hermes/skills/creative/creative-ideation/SKILL.md",
+      "path": "skills/creative-ideation/SKILL.md",
+      "licence": "MIT (upstream declaration); original compact adaptation"
+    },
+    "playground-safety": {
+      "version": "p3-2026-11-05",
+      "source": "approved P3 packet, compact adaptation of playground-safety",
+      "path": "skills/playground-safety/SKILL.md",
+      "licence": "MIT (upstream declaration); original compact adaptation"
+    }
+  }
+}

@@ -1,0 +1,1 @@
+html,body{margin:0;background:#000;color:#fff;width:1024px;height:768px;overflow:hidden}#pyramid{position:absolute;width:1024px;height:768px;transform-style:preserve-3d;transform-origin:512px 384px;perspective:4000px}[data-glyph]{position:absolute;left:0;top:0;font:36px/44px monospace;white-space:pre;color:#eee}

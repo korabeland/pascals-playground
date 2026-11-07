@@ -1,0 +1,7 @@
+{
+  "change": {
+    "file": "scene.js",
+    "from": "e.textContent=String(g.value);",
+    "to": "e.innerHTML='<span style=\"color:#eee\">'+String(g.value)+'</span>';"
+  }
+}

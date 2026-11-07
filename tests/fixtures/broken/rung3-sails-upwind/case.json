@@ -1,0 +1,10 @@
+{
+  "rung": 3,
+  "finding": "P5.upwind_progress",
+  "change": {
+    "file": "physics.js",
+    "from": "const target=Math.abs(relative)<parameters.noGoAngle?0:cap;",
+    "to": "const target=cap;"
+  },
+  "calibration_rule": "P5"
+}

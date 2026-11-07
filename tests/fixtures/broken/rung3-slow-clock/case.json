@@ -1,0 +1,10 @@
+{
+  "rung": 3,
+  "finding": "P8.clock_rate",
+  "change": {
+    "file": "physics.js",
+    "from": "if(!state.finished)state.clock+=dt;",
+    "to": "if(!state.finished)state.clock+=dt/2;"
+  },
+  "calibration_rule": "P8"
+}

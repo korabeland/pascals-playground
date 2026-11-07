@@ -1,0 +1,9 @@
+{
+  "rung": 0,
+  "finding": "C7.nonfinite_state",
+  "change": {
+    "file": "scene.js",
+    "from": "window.playgroundTest.reset();",
+    "to": "window.playgroundTest.reset();setTimeout(()=>{t=NaN;setTimeout(()=>{t=60;},500);},59250);"
+  }
+}

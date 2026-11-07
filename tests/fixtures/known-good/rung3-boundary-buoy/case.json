@@ -1,0 +1,14 @@
+{
+  "changes": [
+    {
+      "file": "physics.js",
+      "from": "[25,50,75].map((x,i)",
+      "to": "[2,50,75].map((x,i)"
+    },
+    {
+      "file": "physics.js",
+      "from": "position:[x,20]",
+      "to": "position:[x,i===0?2:20]"
+    }
+  ]
+}

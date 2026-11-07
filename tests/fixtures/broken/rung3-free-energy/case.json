@@ -1,0 +1,10 @@
+{
+  "rung": 3,
+  "finding": "P2.speed_cap",
+  "change": {
+    "file": "physics.js",
+    "from": "const cap=parameters.topSpeedPerWind*state.wind.strength;",
+    "to": "const cap=parameters.topSpeedPerWind*state.wind.strength*(state.wind.strength===0.5?1.2:1);"
+  },
+  "calibration_rule": "P2"
+}

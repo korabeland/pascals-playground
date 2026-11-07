@@ -157,10 +157,16 @@ class Attempt:
         outcome, reason = "failed", "worker_crash"
         try:
             policy(services)
+            if hasattr(services.checker, "bind_emit"):
+                services.checker.bind_emit(self.emit)
+            if hasattr(services.checker, "bind_guard"):
+                services.checker.bind_guard(self.guard.check)
             self.guard.approval()
             self.guard.check(admission=True)
             try:
                 setup = services.tools.setup() and services.checker.setup()
+            except Stop:
+                raise
             except Exception as exc:
                 self.emit("error", {"type": type(exc).__name__, "message": str(exc)})
                 raise Stop("setup_failed", "setup_failure") from exc
@@ -198,6 +204,8 @@ class Attempt:
             self.guard.check(request=True)
             try:
                 checks = services.checker.check()
+            except Stop:
+                raise
             except Exception as exc:
                 self.emit("error", {"type": type(exc).__name__, "message": str(exc)})
                 raise Stop("checker_error", "setup_failure") from exc
@@ -212,6 +220,7 @@ class Attempt:
                     "setup": "passed",
                     "checks": checks,
                     "verdict": "passed" if passed else "failed",
+                    **(services.checker.summary() if hasattr(services.checker, "summary") else {}),
                 },
             )
             outcome, reason = ("passed", "code_checks_passed") if passed else ("failed", "code_check_failed")
@@ -330,6 +339,7 @@ def run_attempt(spec: Spec, actions, services: Services, records: Records):
             args=(child, lock, parent.fileno(), os.getpid(), spec, records, services, tuple(actions)),
         )
         ready = False
+        browser_receipts = []
         result = None
         # The supervisor uses OS time only as a backstop against a broken service
         # that violates the nonblocking protocol. Business time is injected.
@@ -374,6 +384,8 @@ def run_attempt(spec: Spec, actions, services: Services, records: Records):
                         except Stop as stop:
                             result = (stop.outcome, stop.reason, services.clock.now())
                             break
+                        if data[0] == "checker_started":
+                            browser_receipts.append(data[1]["ownership_path"])
                         if staged and data[0] == "request":
                             control.register(data[1]["id"])
                         if staged and data[0] == "cleanup_started":
@@ -404,6 +416,13 @@ def run_attempt(spec: Spec, actions, services: Services, records: Records):
             try:
                 if process.pid is not None:
                     _kill_owned_group(process, ready)
+                if browser_receipts:
+                    from .checker import cleanup_browser
+
+                    cleaned = all(cleanup_browser(p) for p in browser_receipts)
+                    records.event(spec.attempt_id, "browser_cleanup", {"complete": cleaned})
+                    if not cleaned:
+                        result = ("setup_failure", "browser_cleanup_failed", services.clock.now())
                 local_complete = True
             finally:
                 parent.close()

@@ -1,0 +1,17 @@
+{
+  "rung": 2,
+  "finding": "R2f.water_palette_or_animation",
+  "changes": [
+    {
+      "file": "scene.js",
+      "from": "window.playgroundTest={reset(options){reset(options);render();},advance",
+      "to": "window.playgroundTest={reset(options){document.documentElement.style.removeProperty('--fixture-pointer');reset(options);render();},advance"
+    },
+    {
+      "file": "scene.js",
+      "from": "setWind({angle:(event.clientX/1024-0.5)*2*Math.PI,strength:1});render();",
+      "to": "setWind({angle:(event.clientX/1024-0.5)*2*Math.PI,strength:1});document.documentElement.style.setProperty('--fixture-pointer','0.55');render();"
+    }
+  ],
+  "append_css": "[data-water-capture]{visibility:hidden!important}body:before{content:\"\";position:fixed;inset:0;background:rgba(255,0,0,var(--fixture-pointer,0));pointer-events:none;z-index:10}"
+}

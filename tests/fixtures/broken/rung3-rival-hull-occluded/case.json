@@ -1,0 +1,5 @@
+{
+  "rung": 3,
+  "finding": "render.hull_invisible",
+  "append_css": "[data-water-capture]{z-index:5!important}[data-boat=\"player\"]{z-index:6!important}"
+}

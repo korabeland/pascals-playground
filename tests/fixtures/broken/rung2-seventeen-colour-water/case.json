@@ -1,0 +1,9 @@
+{
+  "rung": 2,
+  "finding": "R2f.water_palette_or_animation",
+  "change": {
+    "file": "scene.js",
+    "from": "const palette=['#1a3b55','#244d66','#2c6077','#347488'];",
+    "to": "const palette=Array.from({length:17},(_,i)=>`rgb(${i*10},${30+i},80)`);"
+  }
+}

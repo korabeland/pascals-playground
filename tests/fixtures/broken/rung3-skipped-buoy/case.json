@@ -1,0 +1,10 @@
+{
+  "rung": 3,
+  "finding": "P9.skip_or_reverse",
+  "change": {
+    "file": "physics.js",
+    "from": "const mark=buoys[state.courseEvents.length];",
+    "to": "const mark=buoys.find(m=>distance(state.boats.player.position,m.position)<=m.radius+5)||buoys[state.courseEvents.length];"
+  },
+  "calibration_rule": "P9"
+}

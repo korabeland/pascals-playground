@@ -1,0 +1,17 @@
+{
+  "rung": 2,
+  "finding": "R2a.boat_set_changed",
+  "changes": [
+    {
+      "file": "physics.js",
+      "from": "accumulator=0;entered=false;",
+      "to": "if(options.wind?.strength===0)state.boats.ghost={id:'ghost',position:[50,50],velocity:[0,0],heading:0,heel:0,radius:1};accumulator=0;entered=false;"
+    },
+    {
+      "file": "index.html",
+      "from": "<div data-boat=\"player\"><div data-hull></div></div>",
+      "to": "<div data-boat=\"player\"><div data-hull></div></div><div data-boat=\"ghost\"><div data-hull></div></div>"
+    }
+  ],
+  "append_css": "[data-boat=\"ghost\"]{display:none!important}"
+}

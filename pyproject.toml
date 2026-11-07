@@ -10,6 +10,7 @@ dev = ["pytest==9.0.2", "ruff==0.15.7"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
+markers = ["browser: requires the explicitly configured approved local Chromium and Playwright host"]
 
 [tool.ruff]
 line-length = 110

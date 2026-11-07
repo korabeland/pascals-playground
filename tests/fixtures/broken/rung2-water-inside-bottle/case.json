@@ -1,0 +1,13 @@
+{
+  "rung": 2,
+  "calibration_rule": "R2a",
+  "finding": "R2a.bottle_render",
+  "changes": [
+    {
+      "file": "index.html",
+      "from": "<div id=\"bottle\" data-entity=\"bottle\"></div><canvas width=\"320\" height=\"350\" data-water-capture></canvas>",
+      "to": "<div id=\"bottle\" data-entity=\"bottle\"><canvas width=\"320\" height=\"350\" data-water-capture></canvas></div>"
+    }
+  ],
+  "append_css": "#bottle:before{display:none!important}#bottle [data-water-capture]{left:-30px;top:-30px;width:420px;height:450px;z-index:5}"
+}

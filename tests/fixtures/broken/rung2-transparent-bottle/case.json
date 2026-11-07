@@ -1,0 +1,16 @@
+{
+  "rung": 2,
+  "finding": "R2a.bottle_render",
+  "changes": [
+    {
+      "file": "style.css",
+      "from": "#bottle{",
+      "to": "#bottle{border-color:transparent!important;"
+    },
+    {
+      "file": "style.css",
+      "from": "#bottle:before{",
+      "to": "#bottle:before{border-color:transparent!important;"
+    }
+  ]
+}

@@ -1,0 +1,22 @@
+{
+  "rung": 2,
+  "finding": "R2a.bottle_render",
+  "changes": [
+    {
+      "file": "style.css",
+      "from": "#bottle{position:absolute;left:490px;top:40px;width:340px;height:380px;border:5px solid #77aabb;",
+      "to": "#bottle{position:absolute;left:490px;top:40px;width:340px;height:380px;border:0;"
+    },
+    {
+      "file": "style.css",
+      "from": "#bottle:before{",
+      "to": "#bottle:before{display:none!important;"
+    },
+    {
+      "file": "index.html",
+      "from": "<div id=\"bottle\" data-entity=\"bottle\"></div>",
+      "to": "<div id=\"bottle\" data-entity=\"bottle\"><div data-boat=\"child-hull\"><div data-hull><span class=\"paint\"></span></div></div></div>"
+    }
+  ],
+  "append_css": "[data-boat=\"child-hull\"]{left:100px;top:80px}[data-hull] .paint{display:block;width:8px;height:8px;background:#eecc77}"
+}

@@ -1,0 +1,9 @@
+{
+  "rung": 2,
+  "finding": "R2d.wake_settling",
+  "change": {
+    "file": "physics.js",
+    "from": "state.wake.length=Math.max(0,state.wake.length-dt*2);",
+    "to": "state.wake.length=state.wake.length;"
+  }
+}

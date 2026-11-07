@@ -1,0 +1,9 @@
+{
+  "rung": 2,
+  "finding": "R2c.heel_sign",
+  "change": {
+    "file": "physics.js",
+    "from": "b.heel=Math.sin(state.wind.angle-b.heading)*state.wind.strength*0.25;",
+    "to": "b.heel=0;"
+  }
+}

@@ -1,0 +1,9 @@
+{
+  "rung": 2,
+  "finding": "R2a.entities",
+  "change": {
+    "file": "physics.js",
+    "from": "bottle:{boundary:clone(boundary)}",
+    "to": "bottle:null"
+  }
+}

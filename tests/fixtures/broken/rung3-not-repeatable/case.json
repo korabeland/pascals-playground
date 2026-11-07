@@ -1,0 +1,10 @@
+{
+  "rung": 3,
+  "finding": "P7.repeatability",
+  "change": {
+    "file": "physics.js",
+    "from": "position:clone(options.positions?.[id]||position),",
+    "to": "position:clone(options.positions?.[id]||position).map((v,j)=>v+(j===0?Math.random()*0.001:0)),"
+  },
+  "calibration_rule": "P7"
+}

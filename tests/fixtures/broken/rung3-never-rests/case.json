@@ -1,0 +1,10 @@
+{
+  "rung": 3,
+  "finding": "P3.rest",
+  "change": {
+    "file": "physics.js",
+    "from": "const speed=Math.min(cap,Math.hypot(...b.velocity)+dt*0.5,target);",
+    "to": "const speed=state.wind.strength===0?0.1:Math.min(cap,Math.hypot(...b.velocity)+dt*0.5,target);"
+  },
+  "calibration_rule": "P3"
+}

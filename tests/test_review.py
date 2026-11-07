@@ -438,6 +438,30 @@ def test_stuck__aggregate_verdict_does_not_hide_progress(review_rig):
     assert len(record["review"]["rounds"]) == 4
 
 
+def test_incomplete_checker__explicit_failure_reaches_roles_and_stuck_rule(review_rig):
+    class IncompleteChecker(FakeFileChecker):
+        def check(self):
+            result = super().check()
+            result["checker_complete"] = False
+            return result
+
+    record = review_rig(
+        builder=lambda prompt, images: write(dict(PAGE, **{"scene.js": "draw() pointer"})),
+        checker=lambda tools: IncompleteChecker(tools, RULES),
+    )
+
+    assert record["outcome"]["status"] == "failed"
+    assert record["outcome"]["kind"] == "stuck"
+    assert [row["failed"] for row in record["review"]["rounds"]] == [
+        ["checker.execution_complete"],
+        ["checker.execution_complete"],
+        ["checker.execution_complete"],
+    ]
+    assert record["review"]["rounds"][-1]["stuck_checks"] == ["checker.execution_complete"]
+    assert "failed checks: checker.execution_complete" in prompts(record, "reviewer")[0]
+    assert "failed checker.execution_complete" in prompts(record, "builder")[1]
+
+
 def test_stuck__changing_browser_errors_count_as_progress(review_rig):
     class ErrorChecker:
         version = "p4r-changing-errors"
@@ -1177,6 +1201,20 @@ def test_scoring__no_calibration__insufficient_not_met():
     """Catches: the bar declared met without the 5-of-6 calibration."""
     result = bar_for(score(arm("full", 10) + arm("solo", 0)), REVIEWER)
     assert result["checks"]["calibration"] is None and result["status"] == "insufficient_data"
+
+
+def test_scoring__known_failure_precedes_unknown_break_measurement():
+    full = arm("full", 10)
+    for record in full:
+        record["review"]["rounds"] = []
+    records = [calibrated(REVIEWER)] + full + arm("solo", 10)
+
+    result = bar_for(score(records, scoring_signoffs(records)), REVIEWER)
+
+    assert result["checks"]["uplift"] is False
+    assert result["checks"]["breaks"] is None
+    assert result["status"] == "missed"
+    assert result["fallback"] is not None
 
 
 def test_scoring__setup_failures_stay_out_of_bar_comparisons():

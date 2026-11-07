@@ -326,6 +326,9 @@ class ReviewLoop:
             details = checker.details() if hasattr(checker, "details") else {}
             measured_checks = {name: passed for name, passed in checks.items() if name != "checker_complete"}
             failed = sorted(name for name, passed in measured_checks.items() if not passed)
+            if checks.get("checker_complete", True) is False and not failed:
+                measured_checks["checker.execution_complete"] = False
+                failed = ["checker.execution_complete"]
             fixed = sorted(n for n, ok in measured_checks.items() if ok and state.last_checks.get(n) is False)
             broke = sorted(n for n, ok in measured_checks.items() if not ok and state.last_checks.get(n) is True)
             measure = {name: digest(details.get(name, measured_checks[name])) for name in failed}

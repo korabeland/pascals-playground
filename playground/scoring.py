@@ -180,10 +180,12 @@ def score(records, calibration_signoffs=()):
             "uplift": uplift_met,
             "breaks": None if full["coached_rounds"] < MIN_ATTEMPTS else break_rate <= MAX_BREAK_RATE,
         }
-        if None in checks.values():
+        if False in checks.values():
+            status = "missed"
+        elif None in checks.values():
             status = "insufficient_data"
         else:
-            status = "met" if all(checks.values()) else "missed"
+            status = "met"
         bar.append(
             {
                 "cohort": {

@@ -341,10 +341,13 @@ class Records:
         if role == "reviewer":
             models = (spec.review.reviewer_profile_hash, spec.review.reviewer_models)
         key = "request:" + digest([scope, role, models, spec.effective_settings, prompt])
+        legacy_key = "request:" + digest([scope, prompt])
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
             if self._has_unreleased_staged_request(db, spec.attempt_id):
                 raise Stop("upstream_release_unproven", "setup_failure")
+            if db.execute("SELECT 1 FROM reservations WHERE key=?", (legacy_key,)).fetchone():
+                raise Stop("duplicate_request")
             try:
                 db.execute("INSERT INTO reservations VALUES (?,?)", (key, spec.attempt_id))
             except sqlite3.IntegrityError:

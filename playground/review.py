@@ -253,6 +253,7 @@ class LoopState:
     note: dict | None = None
     findings: list = field(default_factory=list)
     checks: dict = field(default_factory=dict)
+    last_checks: dict = field(default_factory=dict)
     measures: list = field(default_factory=list)
     reviewer_prompts: set = field(default_factory=set)
 
@@ -280,8 +281,8 @@ class ReviewLoop:
             details = checker.details() if hasattr(checker, "details") else {}
             measured_checks = {name: passed for name, passed in checks.items() if name != "checker_complete"}
             failed = sorted(name for name, passed in measured_checks.items() if not passed)
-            fixed = sorted(n for n, ok in measured_checks.items() if ok and state.checks.get(n) is False)
-            broke = sorted(n for n, ok in measured_checks.items() if not ok and state.checks.get(n) is True)
+            fixed = sorted(n for n, ok in measured_checks.items() if ok and state.last_checks.get(n) is False)
+            broke = sorted(n for n, ok in measured_checks.items() if not ok and state.last_checks.get(n) is True)
             measure = {name: digest(details.get(name, measured_checks[name])) for name in failed}
             state.measures.append(measure)
             recent = state.measures[-STUCK_ROUNDS:]
@@ -291,6 +292,7 @@ class ReviewLoop:
                 if len(recent) == STUCK_ROUNDS and all(m.get(name) == measure[name] for m in recent)
             )
             state.checks, state.findings = measured_checks, list(summary.get("findings", failed))
+            state.last_checks.update(measured_checks)
             attempt.emit(
                 "review_round",
                 {

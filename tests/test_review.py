@@ -423,6 +423,7 @@ def test_stuck__changing_browser_errors_count_as_progress(review_rig):
 
         def __init__(self):
             self.round = 0
+            self.result = {}
 
         def setup(self):
             return True
@@ -505,6 +506,43 @@ def test_round_log__reviewer_suggestion_breaks_passing_check__recorded(review_ri
     assert record["review"]["rounds"][1]["after_reviewer_note"] is True
     cohort = score([record])["cohorts"][0]
     assert cohort["breaking_rounds"] == 1 and cohort["coached_rounds"] == 1
+
+
+def test_round_log__check_flip_uses_last_observed_result(review_rig):
+    class IntermittentChecker:
+        version = "intermittent-checker-v1"
+
+        def __init__(self):
+            self.round = 0
+
+        def setup(self):
+            return True
+
+        def check(self):
+            self.round += 1
+            self.result = (
+                {"C5.visible": True, "C2.console": False}
+                if self.round == 1
+                else {"C2.console": False}
+                if self.round == 2
+                else {"C5.visible": False, "C2.console": False}
+                if self.round == 3
+                else {"C5.visible": True, "C2.console": True}
+            )
+            return self.result
+
+        def details(self):
+            return {
+                "C2.console": {"round": self.round},
+                "C5.visible": {"round": self.round},
+            }
+
+        def summary(self):
+            failed = [name for name, passed in self.result.items() if not passed]
+            return {"findings": failed}
+
+    record = review_rig(checker=lambda tools: IntermittentChecker())
+    assert record["review"]["rounds"][2]["broke"] == ["C5.visible"]
 
 
 @pytest.mark.parametrize("path", [".shelf/skills/threejs/SKILL.md", "../outside.js", "/abs.js", "notes.txt"])

@@ -6,7 +6,7 @@ from datetime import timedelta
 
 import pytest
 
-from playground.contracts import Approval, Limits, Spec
+from playground.contracts import Approval, Limits, Spec, digest
 from playground.records import Records
 from playground.gates import Stop, night_key
 
@@ -193,6 +193,23 @@ def test_night_slots__legacy_reservation_counts_toward_limit(rig):
         else:
             rig.store.reserve(attempt, rig.now)
             rig.store.finish(attempt.attempt_id, rig.now, "passed", "code_checks_passed")
+
+
+def test_legacy_request_fingerprint__same_night_repeat__refused(rig):
+    prompt = "legacy builder prompt"
+    legacy = spec(rig.now, "legacy-request")
+    rig.store.start(legacy, rig.now)
+    with rig.store.connect() as db:
+        db.execute(
+            "INSERT INTO reservations VALUES (?,?)",
+            ("request:" + digest([night_key(rig.now), prompt]), legacy.attempt_id),
+        )
+    rig.store.finish(legacy.attempt_id, rig.now, "passed", "code_checks_passed")
+
+    repeated = replace(legacy, attempt_id="repeated-request")
+    rig.store.start(repeated, rig.now)
+    with pytest.raises(Stop, match="duplicate_request"):
+        rig.store.reserve_request(repeated, rig.now, prompt)
 
 
 def test_night_slots__supervised_attempt_running__second_refused(rig):

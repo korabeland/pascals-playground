@@ -211,9 +211,10 @@ class Records:
             failures = 0
             actual_review_mode = self.review_mode(spec, terminal_records, checker_version)
             comparison_counts = {}
-            sample_base = comparison_sample_key(
-                cohort_key_for_spec(spec, checker_version, actual_review_mode)
-            )
+            full_cohort = cohort_key_for_spec(spec, checker_version, "full", arm="full")
+            solo_cohort = cohort_key_for_spec(spec, checker_version, "solo", arm="solo")
+            sample_base = comparison_sample_key(full_cohort)
+            reviewer_identity = (solo_cohort["reviewer_models"], solo_cohort["reviewer_profile"])
             for record in terminal_records:
                 if record["outcome"]["status"] not in ("passed", "failed"):
                     continue
@@ -221,6 +222,8 @@ class Records:
                 if comparison_sample_key(key) != sample_base:
                     continue
                 identity = (key["reviewer_models"], key["reviewer_profile"])
+                if identity != reviewer_identity:
+                    continue
                 if key["arm"] == "full" and key["review_mode"] == "full":
                     arm = "full"
                 elif key["arm"] == "solo" and key["review_mode"] == "solo":
@@ -228,12 +231,10 @@ class Records:
                 else:
                     continue
                 comparison_counts[(arm, identity)] = comparison_counts.get((arm, identity), 0) + 1
-            reviewers = {identity for arm, identity in comparison_counts if arm == "full"}
-            reviewer_tags = {model[0] for models, _ in reviewers for model in models}
-            comparison_complete = reviewer_tags == COMPARISON_REVIEWER_TAGS and all(
-                comparison_counts.get(("full", reviewer), 0) >= 10
-                and comparison_counts.get(("solo", reviewer), 0) >= 10
-                for reviewer in reviewers
+            reviewer_tags = {model[0] for model in reviewer_identity[0]}
+            comparison_complete = reviewer_tags.issubset(COMPARISON_REVIEWER_TAGS) and (
+                comparison_counts.get(("full", reviewer_identity), 0) >= 10
+                and comparison_counts.get(("solo", reviewer_identity), 0) >= 10
             )
             failed_retries = []
             for record in terminal_records:

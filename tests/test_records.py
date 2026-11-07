@@ -28,8 +28,8 @@ def spec(now, name="abandoned"):
     )
 
 
-def comparison_spec(now, name, arm, reviewer):
-    profile = "reviewer-profile"
+def comparison_spec(now, name, arm, reviewer, reviewer_profile="reviewer-profile"):
+    profile = reviewer_profile
     review = (
         Review("full", reviewer_requests=20, reviewer_profile_hash=profile, reviewer_models=reviewer)
         if arm == "full"
@@ -267,6 +267,65 @@ def test_comparison_sample__old_cohort_does_not_pause_new_cohort(rig, monkeypatc
     rig.store.start(current, rig.now)
     monkeypatch.setattr(rig.store, "review_mode", lambda *args: "full")
     assert rig.store.reserve(current, rig.now, "comparison-checker") == "full"
+
+
+@pytest.mark.parametrize(
+    "reviewer,profile",
+    [(("qwen3.6:35b", "new-digest"), "reviewer-profile"), (("qwen3.6:35b", "digest-35b"), "new-reviewer-profile")],
+)
+def test_comparison_sample__retired_reviewer_identity_does_not_pause_new_cohort(
+    rig, monkeypatch, reviewer, profile
+):
+    reviewers = (
+        (("qwen3.6:35b", "digest-35b"),),
+        (("qwen3.8:27b-dflash2-nvfp4-64k", "digest-dflash2"),),
+    )
+    attempt_no = 0
+    for arm, old_reviewer, statuses in (
+        ("full", reviewers[0], ("failed",) * 3 + ("passed",) * 7),
+        ("full", reviewers[1], ("passed",) * 10),
+        ("solo", reviewers[0], ("passed",) * 10),
+        ("solo", reviewers[1], ("passed",) * 10),
+    ):
+        for status in statuses:
+            attempt_no += 1
+            value = comparison_spec(rig.now, f"retired-{attempt_no}", arm, old_reviewer)
+            add_comparison_record(rig.store, value, rig.now, status)
+
+    current_reviewer = ((reviewer[0], reviewer[1]),)
+    current = comparison_spec(rig.now, "current-reviewer", "full", current_reviewer, profile)
+    rig.store.start(current, rig.now)
+    monkeypatch.setattr(rig.store, "review_mode", lambda *args: "full")
+    assert rig.store.reserve(current, rig.now, "comparison-checker") == "full"
+
+
+@pytest.mark.parametrize(
+    "retired_reviewer,retired_profile",
+    [(("qwen3.8:27b-dflash2-nvfp4-64k", "retired-digest"), "reviewer-profile"),
+     (("qwen3.6:35b", "digest-35b"), "retired-profile")],
+)
+def test_comparison_sample__retired_partial_identity_does_not_delay_pause(
+    rig, monkeypatch, retired_reviewer, retired_profile
+):
+    current_reviewer = (("qwen3.6:35b", "digest-35b"),)
+    attempt_no = 0
+    for arm, statuses in (
+        ("full", ("failed",) * 3 + ("passed",) * 7),
+        ("solo", ("passed",) * 10),
+    ):
+        for status in statuses:
+            attempt_no += 1
+            value = comparison_spec(rig.now, f"current-{attempt_no}", arm, current_reviewer)
+            add_comparison_record(rig.store, value, rig.now, status)
+    for arm in ("full", "solo"):
+        value = comparison_spec(rig.now, f"retired-partial-{arm}", arm, (retired_reviewer,), retired_profile)
+        add_comparison_record(rig.store, value, rig.now, "passed")
+
+    current = comparison_spec(rig.now, "current-paused", "full", current_reviewer)
+    rig.store.start(current, rig.now)
+    monkeypatch.setattr(rig.store, "review_mode", lambda *args: "full")
+    with pytest.raises(Stop, match="rung_paused"):
+        rig.store.reserve(current, rig.now, "comparison-checker")
 
 
 def test_legacy_request_fingerprint__same_night_repeat__refused(rig):

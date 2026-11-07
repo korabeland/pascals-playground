@@ -56,19 +56,19 @@ def cohort_key(record):
     )
 
 
-def cohort_key_for_spec(spec, checker, review_mode):
+def cohort_key_for_spec(spec, checker, review_mode, arm=None):
     review = spec.review
+    arm = arm or (review.arm if review else "fixed")
     if review is None:
         reviewer_models, reviewer_profile = (), None
-        arm = "fixed"
     elif review.arm == "solo":
         reviewer_models = review.comparison_reviewer_models
         reviewer_profile = review.comparison_reviewer_profile_hash
-        arm = "solo"
     else:
         reviewer_models = review.reviewer_models
         reviewer_profile = review.reviewer_profile_hash
-        arm = review.arm
+    if arm not in ("full", "solo"):
+        reviewer_models, reviewer_profile = (), None
     return _cohort_key(
         rung=spec.rung,
         arm=arm,

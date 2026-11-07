@@ -115,6 +115,28 @@ def test_record__inside_repository_or_symlink__refuses_private_content(tmp_path)
         Records(link / "records", repository)
 
 
+def test_fresh_records__calibration_signoffs_are_append_only_history(rig):
+    with rig.store.connect() as db:
+        columns = {row[1]: row for row in db.execute("PRAGMA table_info(calibration_signoffs)")}
+        assert columns["seq"][5] == 1
+        assert columns["cohort_key"][5] == 0
+        db.execute(
+            "INSERT INTO calibration_signoffs(cohort_key, signoff) VALUES (?, ?)",
+            ("same-cohort", "first"),
+        )
+        db.execute(
+            "INSERT INTO calibration_signoffs(cohort_key, signoff) VALUES (?, ?)",
+            ("same-cohort", "corrected"),
+        )
+        assert [row[0] for row in db.execute(
+            "SELECT signoff FROM calibration_signoffs ORDER BY seq"
+        )] == ["first", "corrected"]
+        with pytest.raises(sqlite3.IntegrityError, match="immutable"):
+            db.execute("UPDATE calibration_signoffs SET signoff='rewritten' WHERE seq=1")
+        with pytest.raises(sqlite3.IntegrityError, match="append only"):
+            db.execute("DELETE FROM calibration_signoffs WHERE seq=1")
+
+
 def test_approval__restart_with_same_reference__requires_fresh_approval(rig):
     first = spec(rig.now, "first")
     first = replace(first, mode="day", approval=Approval("one-approval", rig.now, "captain", "binding"))

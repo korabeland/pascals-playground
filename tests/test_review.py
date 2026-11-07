@@ -22,6 +22,7 @@ from playground.review import (
     Calibration,
     ReviewLoop,
     calibration_cases,
+    fit,
     p3_observe,
     parse_note,
     tokens,
@@ -313,6 +314,21 @@ def test_reviewer__stalled_request__released_and_attempt_continues(review_rig):
     assert len(record["review"]["rounds"]) == 3
 
 
+def test_reviewer__duplicate_reply_is_dropped_and_attempt_continues(review_rig):
+    record = review_rig(
+        builder=rounder,
+        reviewer_modes=("cutoff", "duplicate", "instant"),
+        rules={"C6.mouse": lambda files: "pointer" in files.get("scene.js", "")},
+    )
+    statuses = [
+        item["reviewer"]["status"]
+        for item in record["review"]["rounds"]
+        if "reviewer" in item
+    ]
+    assert statuses[:3] == ["cut_off", "duplicate_or_foreign_reply", "accepted"]
+    assert record["outcome"]["kind"] == "code_checks_passed"
+
+
 def test_limits__one_shared_clock__reviewer_time_counts_against_attempt(review_rig):
     """Catches: separate per-role clocks that let reviewer time extend an attempt."""
     record = review_rig(
@@ -550,7 +566,7 @@ def test_round_log__check_flip_uses_last_observed_result(review_rig):
     assert record["review"]["rounds"][2]["broke"] == ["C5.visible"]
 
 
-@pytest.mark.parametrize("path", [".shelf/skills/threejs/SKILL.md", "../outside.js", "/abs.js", "notes.txt"])
+@pytest.mark.parametrize("path", [".shelf/skills/threejs/SKILL.md", "../outside.js", "/abs.js", "notes.txt", ".", "./"])
 def test_builder__write_outside_page_files__refused_before_tools(review_rig, path):
     """Catches: builder writes to the shelf, outside the workspace or non-page files."""
 
@@ -559,8 +575,9 @@ def test_builder__write_outside_page_files__refused_before_tools(review_rig, pat
 
     record = review_rig(builder=escaper, review_changes={"builder_requests": 1})
     rounds = record["review"]["rounds"]
-    assert {"operation": "write", "path": path, "ok": False} in rounds[0]["tools_called"]
-    assert all(e["path"] != path for e in events(record, "tool"))
+    normalized = "." if path == "./" else path
+    assert {"operation": "write", "path": normalized, "ok": False} in rounds[0]["tools_called"]
+    assert all(e["path"] != normalized for e in events(record, "tool"))
 
 
 def test_packs__oversized_files__stay_within_half_window(review_rig):
@@ -582,6 +599,28 @@ def test_packs__oversized_files__stay_within_half_window(review_rig):
         assert len(packs) == 8 and all(tokens(p) <= PACK_TOKENS for p in packs)
         assert "omitted to fit the starting pack" in packs[-1]
     assert all(r["cap"] <= 4096 for r in events(record, "request"))
+
+
+def test_fit__omitted_file_annotation_stays_inside_token_budget():
+    required, title, header = ["fixed content"], "Files", "PACK"
+    base = header + "\n" + "".join(required)
+    remaining = PACK_TOKENS - tokens(base) - tokens(title) - 16
+    low, high = 0, remaining * 3
+    while low < high:
+        middle = (low + high + 1) // 2
+        pack = fit(required, title, [("large.js", "x" * middle)], header=header)
+        if "=== large.js ===" in pack:
+            low = middle
+        else:
+            high = middle - 1
+    packed = fit(
+        required,
+        title,
+        [("large.js", "x" * low), ("omitted-file-name.js", "small")],
+        header=header,
+    )
+    assert "omitted to fit the starting pack" in packed
+    assert tokens(packed) <= PACK_TOKENS
 
 
 def test_screenshots__withheld_until_reviewer_calibrated(review_rig, tmp_path):

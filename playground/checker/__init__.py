@@ -60,6 +60,7 @@ def runner_evidence(record):
                 ):
                     failures.append("swap growth")
         pending = {}
+        roles = {}
         tool_started = None
         requests = tools = 0
         for event in log:
@@ -67,16 +68,21 @@ def runner_evidence(record):
             timestamp = datetime.fromisoformat(event["time"]["utc"]) if "time" in event else None
             if kind == "request":
                 requests += 1
-                pending[data["id"]] = (timestamp, data.get("role", "builder"))
+                role = data.get("role", "builder")
+                pending[data["id"]] = (timestamp, role)
+                roles[data["id"]] = role
             elif kind == "reply":
+                role = roles.get(data["request_id"], "builder")
                 request = pending.pop(data["request_id"], None)
-                start, role = request if request else (None, "builder")
+                if role == "reviewer":
+                    continue
+                start, _ = request if request else (None, role)
                 if (
                     start is None
                     or timestamp is None
                     or not 0 <= (timestamp - start).total_seconds() < limits["request_seconds"]
-                    or role != "reviewer"
-                    and (data["cut_off"] or not 0 <= data["tokens"] <= limits["reply_tokens"])
+                    or data["cut_off"]
+                    or not 0 <= data["tokens"] <= limits["reply_tokens"]
                 ):
                     failures.append("reply/deadline/cutoff")
             elif kind == "request_released":

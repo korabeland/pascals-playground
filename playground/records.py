@@ -112,16 +112,6 @@ class Records:
                 CREATE TRIGGER IF NOT EXISTS correction_no_delete BEFORE DELETE ON corrections
                     BEGIN SELECT RAISE(ABORT, 'corrections are append only'); END;
             """)
-            columns = {row[1] for row in db.execute("PRAGMA table_info(calibration_signoffs)")}
-            if "seq" not in columns:
-                db.execute("DROP TRIGGER IF EXISTS signoff_immutable")
-                db.execute("DROP TRIGGER IF EXISTS signoff_no_delete")
-                db.execute("ALTER TABLE calibration_signoffs RENAME TO calibration_signoffs_legacy")
-                db.execute("""CREATE TABLE calibration_signoffs (
-                    seq INTEGER PRIMARY KEY AUTOINCREMENT, cohort_key TEXT NOT NULL, signoff TEXT NOT NULL)""")
-                db.execute("""INSERT INTO calibration_signoffs(cohort_key,signoff)
-                    SELECT cohort_key,signoff FROM calibration_signoffs_legacy""")
-                db.execute("DROP TABLE calibration_signoffs_legacy")
             db.executescript("""
                 CREATE TRIGGER IF NOT EXISTS signoff_immutable BEFORE UPDATE ON calibration_signoffs
                     BEGIN SELECT RAISE(ABORT, 'calibration sign-offs are immutable'); END;

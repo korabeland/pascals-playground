@@ -31,7 +31,10 @@ SCREENSHOTS = 3
 READS_PER_STEP = 8
 PAGE_SUFFIXES = (".html", ".css", ".js", ".json")
 # Reviewer request problems that drop one note. They never end the attempt.
-SOFT_REVIEWER_STOPS = {"request_timeout", "cut_off", "reply_limit", "invalid_reply", "duplicate_request"}
+SOFT_REVIEWER_STOPS = {
+    "request_timeout", "cut_off", "reply_limit", "invalid_reply", "duplicate_request",
+    "duplicate_or_foreign_reply",
+}
 CALIBRATION_FIXTURES = {
     "rung0-blank-canvas": "C5.blank_canvas",
     "rung0-no-mouse-response": "C6.no_mouse_response",
@@ -164,7 +167,7 @@ def normalize_relative(path):
 
 def writable(path):
     pure = PurePosixPath(path)
-    return plain_relative(path) and pure.parts[0] != ".shelf" and pure.suffix in PAGE_SUFFIXES
+    return bool(pure.parts) and plain_relative(path) and pure.parts[0] != ".shelf" and pure.suffix in PAGE_SUFFIXES
 
 
 def skill_name(path):
@@ -179,9 +182,15 @@ def _section(title, body):
 def _files_block(entries, budget):
     """Add whole files while they fit; list the rest as omitted."""
     shown, omitted, used = [], [], 0
+    omission_reserve = tokens(
+        "omitted to fit the starting pack; read on request: "
+        + ", ".join(name for name, _ in entries)
+        + "\n"
+    ) if entries else 0
+    file_budget = max(0, budget - omission_reserve)
     for name, content in entries:
         block = f"=== {name} ===\n{content}\n"
-        if used + tokens(block) <= budget:
+        if used + tokens(block) <= file_budget:
             shown.append(block)
             used += tokens(block)
         else:
@@ -201,7 +210,14 @@ def fit(required, title, entries, *, header):
     remaining = PACK_TOKENS - tokens(text) - tokens(title) - 16
     if remaining < 0:
         raise Stop("pack_over_budget", "setup_failure")
-    return text + _section(title, _files_block(entries, remaining))
+    while True:
+        packed = text + _section(title, _files_block(entries, remaining))
+        if tokens(packed) <= PACK_TOKENS:
+            return packed
+        excess = tokens(packed) - PACK_TOKENS
+        if remaining < excess:
+            raise Stop("pack_over_budget", "setup_failure")
+        remaining -= excess
 
 
 def recent_lines(lines, budget=PACK_TOKENS // 4):

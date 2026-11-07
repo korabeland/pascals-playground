@@ -148,6 +148,36 @@ def test_reviewer__cutoff_reply_does_not_fail_checker_evidence(rig):
     assert runner_evidence(record)["passed"]
 
 
+def test_reviewer__deadline_reply_does_not_fail_checker_evidence(rig):
+    from datetime import datetime, timedelta
+
+    record = rig(actions=(Request("valid builder request"),))
+    start = datetime.fromisoformat(record["time"]["start"]["utc"])
+    deadline = start + timedelta(seconds=record["resources"]["limits"]["request_seconds"])
+    record["log"] += [
+        {
+            "kind": "request",
+            "data": {"id": "reviewer:late", "role": "reviewer"},
+            "time": record["time"]["start"],
+            "elapsed_seconds": 0,
+        },
+        {
+            "kind": "reply",
+            "data": {"request_id": "reviewer:late", "cut_off": True, "tokens": 10_000},
+            "time": {"utc": deadline.isoformat()},
+            "elapsed_seconds": record["resources"]["limits"]["request_seconds"],
+        },
+        {
+            "kind": "request_released",
+            "data": {"request_id": "reviewer:late", "request_ack": True},
+            "time": {"utc": deadline.isoformat()},
+            "elapsed_seconds": record["resources"]["limits"]["request_seconds"],
+        },
+    ]
+    record["resources"]["requests"] += 1
+    assert runner_evidence(record)["passed"]
+
+
 def test_browser_checker__reviewer_cutoff_is_not_a_page_cutoff(tmp_path):
     events = [
         {"kind": "request", "data": {"id": "reviewer:1", "role": "reviewer"}},

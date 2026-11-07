@@ -9,6 +9,7 @@ import pytest
 from playground.contracts import Approval, Limits, Review, Spec, digest
 from playground.records import Records
 from playground.gates import Stop, night_key
+from playground.reports import summary
 
 
 def spec(now, name="abandoned"):
@@ -135,6 +136,17 @@ def test_fresh_records__calibration_signoffs_are_append_only_history(rig):
             db.execute("UPDATE calibration_signoffs SET signoff='rewritten' WHERE seq=1")
         with pytest.raises(sqlite3.IntegrityError, match="append only"):
             db.execute("DELETE FROM calibration_signoffs WHERE seq=1")
+
+
+@pytest.mark.parametrize("reason", ["builder_request_limit", "reviewer_request_limit"])
+def test_finalizer__role_allowance_stops_are_resource_aborts(rig, reason):
+    value = spec(rig.now, "role-limit-" + reason)
+    rig.store.start(value, rig.now)
+
+    record = rig.store.finish(value.attempt_id, rig.now, "failed", reason)
+
+    assert record["outcome"]["resource_abort"] is True
+    assert summary(record)["outcome"] == record["outcome"]
 
 
 def test_approval__restart_with_same_reference__requires_fresh_approval(rig):

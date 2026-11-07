@@ -496,6 +496,8 @@ class Records:
                 "elapsed_limit",
                 "request_timeout",
                 "request_limit",
+                "builder_request_limit",
+                "reviewer_request_limit",
                 "tool_timeout",
                 "tool_limit",
                 "reply_limit",

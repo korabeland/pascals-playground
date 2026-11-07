@@ -249,6 +249,8 @@ def test_reviewer__cannot_end_attempt_or_extend_limits(review_rig):
     record = review_rig(reviewer=bossy, review_changes={"builder_requests": 2})
     assert record["outcome"]["status"] == "failed"
     assert record["outcome"]["kind"] == "builder_request_limit"
+    assert record["outcome"]["resource_abort"] is True
+    assert summary(record)["outcome"] == record["outcome"]
     assert record["checker"]["verdict"] == "failed"
     assert record["model_and_profile"]["limits"]["elapsed_seconds"] == 1200
     assert record["review"]["allowances"]["builder"] == {"limit": 2, "used": 2}

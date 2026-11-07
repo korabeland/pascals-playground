@@ -1,6 +1,6 @@
 # Playground runner
 
-P1 provides an offline attempt runner and testable safety contracts. It has no live authority. Phase 2 adds staged Pascal wiring for a loopback mock peer; [docs/pascal-p2.md](pascal-p2.md) owns its transport and activity contract. There is no live model transport, profile deployment, installed captain-message listener, scheduler adapter, research fetcher, browser checker, visual checker, shelf or page builder. A fake service-check pass is recorded explicitly as a P1 result, never as a page verdict.
+P1 provides an offline attempt runner and testable safety contracts. It has no live authority. Phase 2 adds staged Pascal wiring for a loopback mock peer; [docs/pascal-p2.md](pascal-p2.md) owns its transport and activity contract. There is no live model transport, profile deployment, installed captain-message listener, scheduler adapter, research fetcher or page builder. P3's shelf and independent browser checker are described in [docs/checker-p3.md](checker-p3.md). A fake service-check pass is recorded explicitly as a P1 result, never as a page verdict.
 
 ## One attempt
 
@@ -62,4 +62,4 @@ Read-only inspection covered Nightshift's admission and workledger, the evals ca
 
 `./scripts/test` runs the full offline suite on macOS. Lint and formatting checks are documented in the README. The suite covers start-before-model ordering, crash/kill recovery, immutable closure, admission, every resource cap, approval and digest drift, duplicate fencing, priority, two-second fake cancellation, daylight saving and real tool isolation. CI runs the same suite on macOS; no test loads or calls a model.
 
-The staged P2 transport and activity wiring are tested against mocks. A live peer, live memory attribution, installation of the captain hook and approved automatic recovery remain prerequisites for any live use. P3 and P5 through P7 remain outside this change. P4's build-only Nightshift tenant is documented in [docs/nightshift-p4.md](nightshift-p4.md). No later checker, theme or site is built here.
+The staged P2 transport and activity wiring are tested against mocks. A live peer, live memory attribution, installation of the captain hook and approved automatic recovery remain prerequisites for any live use. P5 through P7 remain outside this change. P3's checker is documented in [docs/checker-p3.md](checker-p3.md), and P4's build-only Nightshift tenant is documented in [docs/nightshift-p4.md](nightshift-p4.md). No theme or site is built here.

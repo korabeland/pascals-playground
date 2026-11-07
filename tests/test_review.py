@@ -529,6 +529,49 @@ def test_stuck__changing_browser_errors_count_as_progress(review_rig):
     assert all(not item["stuck_checks"] for item in record["review"]["rounds"])
 
 
+def test_stuck__changing_named_execution_errors_count_as_progress(review_rig):
+    class TimerErrorChecker:
+        version = "p4r-changing-timer-errors"
+
+        def __init__(self):
+            self.round = 0
+
+        def setup(self):
+            return True
+
+        def check(self):
+            self.round += 1
+            return {"C7.native_timers": self.round == 4}
+
+        def details(self):
+            if self.round == 4:
+                return {"C7.native_timers": {"passed": True}}
+            return {
+                "C7.native_timers": {
+                    "passed": False,
+                    "errors": [{"kind": "timer", "text": f"advance failed {self.round}"}],
+                    "diagnostic": f"timer replay stack {self.round}",
+                }
+            }
+
+        def summary(self):
+            return {"findings": ["C2.console_or_page_error"] if self.round < 4 else []}
+
+    record = review_rig(
+        builder=lambda prompt, images: write(dict(PAGE, **{"scene.js": "draw() pointer"})),
+        checker=lambda tools: TimerErrorChecker(),
+    )
+
+    assert record["outcome"]["status"] == "passed"
+    assert [row["failed"] for row in record["review"]["rounds"][:3]] == [
+        ["C7.native_timers"],
+        ["C7.native_timers"],
+        ["C7.native_timers"],
+    ]
+    assert all(not row["stuck_checks"] for row in record["review"]["rounds"][:3])
+    assert record["review"]["stop"] == {"round": 4, "reason": "checker_pass"}
+
+
 def test_stuck__failing_check_with_measured_change__keeps_going(review_rig):
     """Catches: a stuck rule that ignores measured progress."""
 

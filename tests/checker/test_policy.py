@@ -38,6 +38,23 @@ def test_checker_details__incomplete_execution_retains_diagnostic():
     }
 
 
+def test_checker_details__failed_check_retains_round_errors_and_diagnostic():
+    checker = object.__new__(BrowserChecker)
+    errors = [{"kind": "timer", "text": "advance failed"}]
+    checker.last_result = {
+        "status": "failed",
+        "checks": {"C7.native_timers": {"passed": False}},
+        "errors": errors,
+        "diagnostic": "timer replay failed",
+    }
+
+    assert checker.details()["C7.native_timers"] == {
+        "passed": False,
+        "errors": errors,
+        "diagnostic": "timer replay failed",
+    }
+
+
 def test_shelf__approved_bytes__only_eight_compact_instructions_and_pinned_three():
     shelf = Shelf()
     assert len(shelf.hashes()) == 8

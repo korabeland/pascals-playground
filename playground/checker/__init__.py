@@ -401,6 +401,13 @@ class BrowserChecker:
         """Measured evidence per check from the last round, for the P4R stuck rule."""
         result = self.last_result or {}
         details = dict(result.get("checks", {}))
+        for name, check in details.items():
+            if isinstance(check, dict) and check.get("passed") is False:
+                details[name] = {
+                    **check,
+                    "errors": result.get("errors", []),
+                    "diagnostic": result.get("diagnostic"),
+                }
         if result.get("status") != "passed" and not any(
             not check.get("passed") for check in details.values()
         ):

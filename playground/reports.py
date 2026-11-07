@@ -55,7 +55,11 @@ def review_summary(review):
         ],
         "calibration": None
         if calibration is None
-        else {k: calibration[k] for k in ("caught", "of", "bar", "passed")},
+        else {
+            "label": calibration.get("score_kind", "automatic_word_match"),
+            "trust_decision": False,
+            **{k: calibration[k] for k in ("caught", "of", "bar", "passed")},
+        },
     }
 
 

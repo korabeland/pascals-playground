@@ -18,7 +18,7 @@ def main():
     args = parser.parse_args()
     records = Records(args.records, Path(__file__).resolve().parents[1])
     if args.command == "score":
-        print(json.dumps(score(records.terminal()), indent=2))
+        print(json.dumps(score(records.terminal(), records.calibration_signoffs()), indent=2))
         return
     print(json.dumps(records.recover(datetime.now(timezone.utc)), indent=2))
 

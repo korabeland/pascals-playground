@@ -91,6 +91,8 @@ class Records:
                     key TEXT PRIMARY KEY, id TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS corrections (
                     seq INTEGER PRIMARY KEY, id TEXT NOT NULL, correction TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS calibration_signoffs (
+                    cohort_key TEXT PRIMARY KEY, signoff TEXT NOT NULL);
                 CREATE TRIGGER IF NOT EXISTS start_immutable BEFORE UPDATE OF start ON attempts
                     BEGIN SELECT RAISE(ABORT, 'start is immutable'); END;
                 CREATE TRIGGER IF NOT EXISTS closed_immutable BEFORE UPDATE ON attempts
@@ -109,6 +111,10 @@ class Records:
                     BEGIN SELECT RAISE(ABORT, 'corrections are append only'); END;
                 CREATE TRIGGER IF NOT EXISTS correction_no_delete BEFORE DELETE ON corrections
                     BEGIN SELECT RAISE(ABORT, 'corrections are append only'); END;
+                CREATE TRIGGER IF NOT EXISTS signoff_immutable BEFORE UPDATE ON calibration_signoffs
+                    BEGIN SELECT RAISE(ABORT, 'calibration sign-offs are immutable'); END;
+                CREATE TRIGGER IF NOT EXISTS signoff_no_delete BEFORE DELETE ON calibration_signoffs
+                    BEGIN SELECT RAISE(ABORT, 'calibration sign-offs are append only'); END;
             """)
         os.chmod(self.db, 0o600)
 
@@ -492,8 +498,9 @@ class Records:
         if calibration:
             result = "passed" if calibration["passed"] else "missed"
             record["written_grade"] = (
-                f"reviewer calibration {result}: caught {calibration['caught']} of {calibration['of']}; "
-                f"required {calibration['bar']}. Browser checks were not run."
+                f"reviewer calibration automatic score: caught {calibration['caught']} of {calibration['of']}; "
+                f"automatic screen threshold {calibration['bar']}, {result}. "
+                "This is not a trust decision. Browser checks were not run."
             )
         elif outcome == "passed":
             claim = (
@@ -517,30 +524,63 @@ class Records:
             rows = db.execute("SELECT terminal FROM attempts WHERE terminal IS NOT NULL ORDER BY rowid")
             return [json.loads(value) for (value,) in rows]
 
-    def reviewer_calibrated(self, review):
-        """Screenshot comments are trusted only after this reviewer's calibration."""
-        latest = None
-        for record in self.terminal():
-            data = (record.get("review") or {}).get("calibration")
-            if (
-                data
-                and data["reviewer_profile_hash"] == review.reviewer_profile_hash
-                and [list(m) for m in data["reviewer_models"]] == [list(m) for m in review.reviewer_models]
-            ):
-                latest = data
-        return bool(latest and latest["passed"])
+    def calibration_signoffs(self):
+        with self.connect() as db:
+            return [
+                json.loads(value)
+                for (value,) in db.execute("SELECT signoff FROM calibration_signoffs ORDER BY rowid")
+            ]
 
-    def reviewer_calibration_missed(self, review, records=None):
-        latest = None
-        for record in self.terminal() if records is None else records:
-            data = (record.get("review") or {}).get("calibration")
-            if (
-                data
-                and data["reviewer_profile_hash"] == review.reviewer_profile_hash
-                and [list(m) for m in data["reviewer_models"]] == [list(m) for m in review.reviewer_models]
-            ):
-                latest = data
-        return bool(latest is not None and not latest["passed"])
+    def sign_off_calibration(self, cohort, confirmed_catches, *, signed_by="lab", signed_at=None):
+        """Record the lab's durable calibration decision for a full comparison cohort."""
+        from .review import CALIBRATION_FIXTURES
+
+        required = {
+            "rung", "arm", "builder_models", "builder_profile", "reviewer_models",
+            "reviewer_profile", "review_mode", "task_identity", "checker", "skills", "tools",
+        }
+        if set(cohort) != required or cohort["arm"] != "full" or cohort["review_mode"] != "full":
+            raise ValueError("sign-off requires a complete full-process comparison cohort")
+        if not isinstance(confirmed_catches, int) or isinstance(confirmed_catches, bool) or not 0 <= confirmed_catches <= 6:
+            raise ValueError("confirmed catches must be between zero and six")
+        if signed_by != "lab":
+            raise ValueError("calibration sign-off must be recorded by lab")
+        signed_at = signed_at or datetime.now(timezone.utc)
+        if isinstance(signed_at, datetime):
+            timestamp = signed_at
+        else:
+            timestamp = datetime.fromisoformat(signed_at)
+        if timestamp.utcoffset() is None:
+            raise ValueError("sign-off time must include a timezone")
+        signed_at = timestamp.astimezone(timezone.utc).isoformat()
+        cohort = dict(cohort)
+        signoff = {
+            "cohort": cohort,
+            "reviewer_models": cohort["reviewer_models"],
+            "reviewer_profile": cohort["reviewer_profile"],
+            "fixtures": sorted(CALIBRATION_FIXTURES),
+            "confirmed_catches": confirmed_catches,
+            "signed_by": signed_by,
+            "signed_at": signed_at,
+        }
+        with self.connect() as db:
+            db.execute(
+                "INSERT INTO calibration_signoffs(cohort_key,signoff) VALUES (?,?)",
+                (digest(cohort), encode(signoff)),
+            )
+        return signoff
+
+    def reviewer_calibrated(self, spec, checker_version):
+        """Only a cohort-specific lab sign-off enables screenshot trust."""
+        review = spec.review
+        if review is None or review.arm not in ("full", "calibration"):
+            return False
+        cohort = cohort_key_for_spec(spec, checker_version, "full", arm="full")
+        return any(
+            digest(row["cohort"]) == digest(cohort) and row["signed_by"] == "lab"
+            and row["confirmed_catches"] >= 5
+            for row in self.calibration_signoffs()
+        )
 
     def review_mode(self, spec, records=None, checker_version=None):
         review = spec.review
@@ -564,11 +604,13 @@ class Records:
         missed_bar = any(
             row["cohort"] == expected
             and row["status"] == "missed"
-            for row in score(self.terminal() if records is None else records)["reviewer_models"]
+            for row in score(
+                self.terminal() if records is None else records, self.calibration_signoffs()
+            )["reviewer_models"]
         )
         return (
             "solo_fallback"
-            if self.reviewer_calibration_missed(review, records) or missed_bar
+            if not self.reviewer_calibrated(spec, checker_version) or missed_bar
             else "full"
         )
 

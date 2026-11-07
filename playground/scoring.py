@@ -129,12 +129,12 @@ def _calibrations(records):
                 "attempt_id": record["identity"]["attempt_id"],
                 "caught": data["caught"],
                 "of": data["of"],
-                "passed": data["passed"],
+                "automatic_passed": data["passed"],
             }
     return latest
 
 
-def score(records):
+def score(records, calibration_signoffs=()):
     """Group terminal records into cohorts and judge the bar per reviewer model."""
     terminal = [r for r in records if r.get("outcome")]
     groups = {}
@@ -145,13 +145,21 @@ def score(records):
         groups.setdefault(digest(key), (key, []))[1].append(record)
     cohorts = [_cohort(key, items) for key, items in groups.values()]
     calibrations = _calibrations(terminal)
+    signoffs = {digest(row["cohort"]): row for row in calibration_signoffs}
     bar = []
     for full in (c for c in cohorts if c["arm"] == "full" and c["review_mode"] != "solo_fallback"):
         solo = next(
             (c for c in cohorts if c["arm"] == "solo" and _baseline_key(c) == _baseline_key(full)),
             None,
         )
-        calibration = calibrations.get((full["reviewer_profile"], full["reviewer_models"]))
+        automatic_calibration = calibrations.get((full["reviewer_profile"], full["reviewer_models"]))
+        signoff = signoffs.get(digest({
+            key: full[key]
+            for key in (
+                "rung", "arm", "builder_models", "builder_profile", "reviewer_models",
+                "reviewer_profile", "review_mode", "task_identity", "checker", "skills", "tools",
+            )
+        }))
         enough = bool(solo and full["decided"] >= MIN_ATTEMPTS and solo["decided"] >= MIN_ATTEMPTS)
         uplift = (full["pass_rate"] - solo["pass_rate"]) * 100 if enough else None
         uplift_met = (
@@ -162,7 +170,7 @@ def score(records):
         )
         break_rate = full["breaking_rounds"] / full["coached_rounds"] if full["coached_rounds"] else None
         checks = {
-            "calibration": None if calibration is None else calibration["passed"],
+            "calibration": None if signoff is None else signoff["confirmed_catches"] >= 5,
             "uplift": uplift_met,
             "breaks": None if full["coached_rounds"] < MIN_ATTEMPTS else break_rate <= MAX_BREAK_RATE,
         }
@@ -183,7 +191,8 @@ def score(records):
                 "reviewer_models": full["reviewer_models"],
                 "reviewer_profile": full["reviewer_profile"],
                 "builder_models": full["builder_models"],
-                "calibration": calibration,
+                "calibration": signoff,
+                "automatic_calibration": automatic_calibration,
                 "full": {"decided": full["decided"], "pass_rate": full["pass_rate"]},
                 "solo": None
                 if solo is None
@@ -205,7 +214,11 @@ def score(records):
         },
         "cohorts": cohorts,
         "calibrations": [
-            {"reviewer_profile": k[0], "reviewer_models": k[1], **v} for k, v in calibrations.items()
+            {
+                "reviewer_profile": k[0], "reviewer_models": k[1],
+                "label": "automatic_word_match_not_a_trust_decision", **v,
+            }
+            for k, v in calibrations.items()
         ],
         "reviewer_models": bar,
     }

@@ -61,8 +61,12 @@ The attempt log has one line per round: what changed, which checks failed, fixed
 or broke, and the reviewer's next step or why there was none.
 
 Screenshots are the checker's own reduced, fixed-seed captures, at most three.
-They reach a reviewer only after that exact reviewer (profile and models) has
-passed calibration.
+They reach a reviewer only after the lab records a sign-off for that exact
+comparison cohort. The sign-off stores the reviewer identity, all six fixture
+names, the number of real catches confirmed, the lab signer and the timestamp.
+Five confirmed catches are required. The automatic word-match score is recorded
+and reported as an automatic screen. It is not a trust decision and cannot meet
+the calibration bar or enable screenshots by itself.
 
 ## Limits
 
@@ -101,7 +105,15 @@ own result for each. `p3_observe(make_checker)` supplies that result from the P3
 browser checker's calibration run. `Calibration(cases)` gives the reviewer the
 page, generic checker results and screenshots. The grader keeps a fixed rubric
 that requires a positive diagnosis of the broken behavior. Each diagnosis can
-match only its one fixture. Five of six is a pass.
+match only its one fixture. Its automatic word-match score is a first screen
+only. Lab must confirm at least five real catches and record a durable sign-off
+for the matching full-process cohort before screenshot trust or the calibration
+success-bar check turns on. No sign-off, or fewer than five confirmed catches,
+keeps trust off and the local solo fallback active. Use
+`Records.sign_off_calibration(cohort, confirmed_catches, signed_by="lab", signed_at=...)`
+to record the decision. Build `cohort` with
+`cohort_key_for_spec(spec, checker_version, "full", arm="full")`, the same key
+used by the scoring report.
 
 ## Scoring
 
@@ -110,7 +122,8 @@ records into cohorts by rung, arm, builder model and profile, reviewer model and
 profile, checker version and skills. Full-process, solo and each reviewer model
 stay apart. For each reviewer model the fixed bar is:
 
-- calibration caught at least 5 of 6 broken fixtures;
+- lab-confirmed calibration caught at least 5 of 6 broken fixtures for that
+  comparison cohort;
 - full process passes at least 15 percentage points more often than the matching
   solo baseline, over at least 10 decided attempts in each;
 - rounds after a reviewer note break a previously passing check in no more than

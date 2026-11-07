@@ -294,7 +294,9 @@ class ReviewLoop:
             raise Stop("review_arm_mismatch", "setup_failure")
         services = attempt.services
         mode = attempt.review_mode
-        trusted = mode == "full" and attempt.records.reviewer_calibrated(review)
+        trusted = mode == "full" and attempt.records.reviewer_calibrated(
+            attempt.spec, getattr(attempt.services.checker, "version", None)
+        )
         fallback = mode == "solo_fallback"
         state = LoopState()
         round_no = 0
@@ -564,10 +566,12 @@ class Calibration:
                 "of": len(results),
                 "bar": CALIBRATION_BAR,
                 "passed": passed,
+                "score_kind": "automatic_word_match",
             },
         )
         return (
-            ("passed", "reviewer_calibration_passed") if passed else ("failed", "reviewer_calibration_missed")
+            ("passed", "reviewer_calibration_auto_screen_passed")
+            if passed else ("failed", "reviewer_calibration_auto_screen_missed")
         )
 
 

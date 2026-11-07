@@ -67,6 +67,8 @@ names, the number of real catches confirmed, the lab signer and the timestamp.
 Five confirmed catches are required. The automatic word-match score is recorded
 and reported as an automatic screen. It is not a trust decision and cannot meet
 the calibration bar or enable screenshots by itself.
+Each sign-off is retained in history. The newest sign-off for a cohort controls
+trust and the calibration bar, so the lab can correct an earlier count.
 
 ## Limits
 

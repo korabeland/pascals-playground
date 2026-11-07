@@ -617,13 +617,27 @@ def test_calibration_signoff__four_catches_keeps_trust_off(review_rig, tmp_path)
     attempt = review_rig(attempt_id="unsigned", signed_off=False, screenshots=shots)
     cohort = cohort_key(attempt)
     cohort["review_mode"] = "full"
-    signoff = review_rig.store.sign_off_calibration(
+    first = review_rig.store.sign_off_calibration(
         cohort, 4, signed_at="2026-11-07T12:00:00+00:00"
     )
-    assert signoff["confirmed_catches"] == 4
+    assert first["confirmed_catches"] == 4
     again = review_rig(attempt_id="under-bar", signed_off=False, screenshots=shots)
     assert again["review"]["mode"]["mode"] == "solo_fallback"
     assert not prompts(again, "reviewer")
+    second = review_rig.store.sign_off_calibration(
+        cohort, 5, signed_at="2026-11-07T12:01:00+00:00"
+    )
+    assert second["confirmed_catches"] == 5
+    corrected = review_rig(attempt_id="corrected", signed_off=False, screenshots=shots)
+    assert corrected["review"]["mode"]["mode"] == "full"
+    assert next(e for e in events(corrected, "request") if e.get("role") == "reviewer")["images"]
+    third = review_rig.store.sign_off_calibration(
+        cohort, 4, signed_at="2026-11-07T12:02:00+00:00"
+    )
+    assert third["confirmed_catches"] == 4
+    corrected_down = review_rig(attempt_id="corrected-down", signed_off=False, screenshots=shots)
+    assert corrected_down["review"]["mode"]["mode"] == "solo_fallback"
+    assert len(review_rig.store.calibration_signoffs()) == 3
 
 
 def cases(*, missing=()):

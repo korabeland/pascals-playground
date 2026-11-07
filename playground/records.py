@@ -92,7 +92,7 @@ class Records:
                 CREATE TABLE IF NOT EXISTS corrections (
                     seq INTEGER PRIMARY KEY, id TEXT NOT NULL, correction TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS calibration_signoffs (
-                    cohort_key TEXT PRIMARY KEY, signoff TEXT NOT NULL);
+                    seq INTEGER PRIMARY KEY AUTOINCREMENT, cohort_key TEXT NOT NULL, signoff TEXT NOT NULL);
                 CREATE TRIGGER IF NOT EXISTS start_immutable BEFORE UPDATE OF start ON attempts
                     BEGIN SELECT RAISE(ABORT, 'start is immutable'); END;
                 CREATE TRIGGER IF NOT EXISTS closed_immutable BEFORE UPDATE ON attempts
@@ -111,6 +111,18 @@ class Records:
                     BEGIN SELECT RAISE(ABORT, 'corrections are append only'); END;
                 CREATE TRIGGER IF NOT EXISTS correction_no_delete BEFORE DELETE ON corrections
                     BEGIN SELECT RAISE(ABORT, 'corrections are append only'); END;
+            """)
+            columns = {row[1] for row in db.execute("PRAGMA table_info(calibration_signoffs)")}
+            if "seq" not in columns:
+                db.execute("DROP TRIGGER IF EXISTS signoff_immutable")
+                db.execute("DROP TRIGGER IF EXISTS signoff_no_delete")
+                db.execute("ALTER TABLE calibration_signoffs RENAME TO calibration_signoffs_legacy")
+                db.execute("""CREATE TABLE calibration_signoffs (
+                    seq INTEGER PRIMARY KEY AUTOINCREMENT, cohort_key TEXT NOT NULL, signoff TEXT NOT NULL)""")
+                db.execute("""INSERT INTO calibration_signoffs(cohort_key,signoff)
+                    SELECT cohort_key,signoff FROM calibration_signoffs_legacy""")
+                db.execute("DROP TABLE calibration_signoffs_legacy")
+            db.executescript("""
                 CREATE TRIGGER IF NOT EXISTS signoff_immutable BEFORE UPDATE ON calibration_signoffs
                     BEGIN SELECT RAISE(ABORT, 'calibration sign-offs are immutable'); END;
                 CREATE TRIGGER IF NOT EXISTS signoff_no_delete BEFORE DELETE ON calibration_signoffs
@@ -576,11 +588,12 @@ class Records:
         if review is None or review.arm not in ("full", "calibration"):
             return False
         cohort = cohort_key_for_spec(spec, checker_version, "full", arm="full")
-        return any(
-            digest(row["cohort"]) == digest(cohort) and row["signed_by"] == "lab"
-            and row["confirmed_catches"] >= 5
-            for row in self.calibration_signoffs()
+        key = digest(cohort)
+        latest = next(
+            (row for row in reversed(self.calibration_signoffs()) if digest(row["cohort"]) == key),
+            None,
         )
+        return bool(latest and latest["signed_by"] == "lab" and latest["confirmed_catches"] >= 5)
 
     def review_mode(self, spec, records=None, checker_version=None):
         review = spec.review

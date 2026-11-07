@@ -147,9 +147,15 @@ def score(records, calibration_signoffs=()):
     calibrations = _calibrations(terminal)
     signoffs = {digest(row["cohort"]): row for row in calibration_signoffs}
     bar = []
-    for full in (c for c in cohorts if c["arm"] == "full" and c["review_mode"] != "solo_fallback"):
+    for full in (c for c in cohorts if c["arm"] == "full" and c["review_mode"] == "full"):
         solo = next(
-            (c for c in cohorts if c["arm"] == "solo" and _baseline_key(c) == _baseline_key(full)),
+            (
+                c
+                for c in cohorts
+                if c["arm"] == "solo"
+                and c["review_mode"] == "solo"
+                and _baseline_key(c) == _baseline_key(full)
+            ),
             None,
         )
         automatic_calibration = calibrations.get((full["reviewer_profile"], full["reviewer_models"]))

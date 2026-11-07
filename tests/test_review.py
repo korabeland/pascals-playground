@@ -1017,7 +1017,18 @@ def test_eval_export__arms_and_reviewers_kept_apart(review_rig):
     assert eval_row(full)["harness_version"] == "p4r-review-loop-v1"
 
 
-def record_for(n, arm, *, status="passed", reviewer=REVIEWER, rounds=(), builder=REVIEWER, rung=1, task="task-1"):
+def record_for(
+    n,
+    arm,
+    *,
+    status="passed",
+    reviewer=REVIEWER,
+    rounds=(),
+    builder=REVIEWER,
+    rung=1,
+    task="task-1",
+    review_mode=None,
+):
     """A minimal closed record with only the fields scoring reads."""
     reviewed = arm != "solo"
     return {
@@ -1028,6 +1039,7 @@ def record_for(n, arm, *, status="passed", reviewer=REVIEWER, rounds=(), builder
         "outcome": {"status": status, "kind": "x"},
         "review": {
             "arm": arm,
+            "mode": {"mode": review_mode or {"full": "full", "solo": "solo", "calibration": "calibration"}.get(arm, "unrecorded")},
             "reviewer_models": reviewer if reviewed else (),
             "reviewer_profile_hash": "reviewer-instructions-v1" if reviewed else None,
             "comparison_reviewer_models": reviewer if arm == "solo" else (),
@@ -1165,3 +1177,19 @@ def test_scoring__no_calibration__insufficient_not_met():
     """Catches: the bar declared met without the 5-of-6 calibration."""
     result = bar_for(score(arm("full", 10) + arm("solo", 0)), REVIEWER)
     assert result["checks"]["calibration"] is None and result["status"] == "insufficient_data"
+
+
+def test_scoring__setup_failures_stay_out_of_bar_comparisons():
+    setup_full = record_for(99, "full", status="setup_failure", review_mode="unrecorded")
+    setup_solo = record_for(99, "solo", status="setup_failure", review_mode="unrecorded")
+    records = [calibrated(REVIEWER)] + [setup_full, setup_solo]
+    records += arm("full", 7) + arm("solo", 6)
+
+    result = score(records, scoring_signoffs(records))
+    comparison = bar_for(result, REVIEWER)
+
+    assert comparison["status"] == "missed"
+    assert comparison["full"]["decided"] == comparison["solo"]["decided"] == 10
+    setup_cohorts = [c for c in result["cohorts"] if c["review_mode"] == "unrecorded"]
+    assert len(setup_cohorts) == 2
+    assert all(c["setup_failures"] == 1 and c["decided"] == 0 for c in setup_cohorts)

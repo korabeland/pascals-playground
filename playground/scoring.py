@@ -1,0 +1,144 @@
+"""P4R scoring. Full-process, solo and each reviewer model stay in separate cohorts.
+
+The success bar is fixed before runs: the reviewer catches at least 5 of 6
+broken fixtures; the full process passes at least 15 percentage points more
+often than solo over at least 10 decided attempts per rung in each arm; and
+reviewer suggestions break previously passing checks in no more than 1 round
+in 10. The same bar applies to each reviewer model. If it is missed, the
+fallback is the solo loop: checker failures straight to the builder.
+"""
+
+from __future__ import annotations
+
+from .contracts import digest
+
+UPLIFT_POINTS = 15
+MIN_ATTEMPTS = 10
+MAX_BREAK_RATE = 0.1
+FALLBACK = "solo loop: checker failures straight to the builder, fully local"
+
+
+def _models(value):
+    return tuple(tuple(m) for m in value or ())
+
+
+def cohort_key(record):
+    review = record.get("review") or {}
+    return {
+        "rung": record["identity"]["rung"],
+        "arm": review.get("arm", "fixed"),
+        "builder_models": _models(record["model_and_profile"]["models"]),
+        "builder_profile": record["model_and_profile"]["configuration_hash"],
+        "reviewer_models": _models(review.get("reviewer_models")),
+        "reviewer_profile": review.get("reviewer_profile_hash"),
+        "checker": record["checker"].get("version"),
+        "skills": digest(record["brief_and_inputs"].get("skill_hashes", [])),
+    }
+
+
+def _baseline_key(key):
+    return {k: key[k] for k in ("rung", "builder_models", "builder_profile", "checker", "skills")}
+
+
+def _cohort(key, records):
+    statuses = [r["outcome"]["status"] for r in records]
+    passed, failed = statuses.count("passed"), statuses.count("failed")
+    rounds = [rnd for r in records for rnd in (r.get("review") or {}).get("rounds", [])]
+    coached = [rnd for rnd in rounds if rnd.get("after_reviewer_note")]
+    breaks = [rnd for rnd in coached if rnd.get("broke")]
+    kinds = {}
+    for record in records:
+        kinds[record["outcome"]["kind"]] = kinds.get(record["outcome"]["kind"], 0) + 1
+    return {
+        **key,
+        "attempts": len(records),
+        "decided": passed + failed,
+        "passed": passed,
+        "pass_rate": passed / (passed + failed) if passed + failed else None,
+        # Aborts and setup failures are excluded from the rate, never hidden.
+        "operational_aborts": statuses.count("operational_abort"),
+        "setup_failures": statuses.count("setup_failure"),
+        "outcomes": kinds,
+        "rounds": len(rounds),
+        "coached_rounds": len(coached),
+        "breaking_rounds": len(breaks),
+        "attempt_ids": [r["identity"]["attempt_id"] for r in records],
+    }
+
+
+def _calibrations(records):
+    latest = {}
+    for record in records:
+        data = (record.get("review") or {}).get("calibration")
+        if data:
+            latest[(data["reviewer_profile_hash"], _models(data["reviewer_models"]))] = {
+                "attempt_id": record["identity"]["attempt_id"],
+                "caught": data["caught"],
+                "of": data["of"],
+                "passed": data["passed"],
+            }
+    return latest
+
+
+def score(records):
+    """Group terminal records into cohorts and judge the bar per reviewer model."""
+    terminal = [r for r in records if r.get("outcome")]
+    groups = {}
+    for record in terminal:
+        if (record.get("review") or {}).get("arm") == "calibration":
+            continue
+        key = cohort_key(record)
+        groups.setdefault(digest(key), (key, []))[1].append(record)
+    cohorts = [_cohort(key, items) for key, items in groups.values()]
+    calibrations = _calibrations(terminal)
+    bar = []
+    for full in (c for c in cohorts if c["arm"] == "full"):
+        solo = next(
+            (c for c in cohorts if c["arm"] == "solo" and _baseline_key(c) == _baseline_key(full)),
+            None,
+        )
+        calibration = calibrations.get((full["reviewer_profile"], full["reviewer_models"]))
+        enough = bool(solo and full["decided"] >= MIN_ATTEMPTS and solo["decided"] >= MIN_ATTEMPTS)
+        uplift = (full["pass_rate"] - solo["pass_rate"]) * 100 if enough else None
+        break_rate = full["breaking_rounds"] / full["coached_rounds"] if full["coached_rounds"] else None
+        checks = {
+            "calibration": None if calibration is None else calibration["passed"],
+            "uplift": None if uplift is None else uplift >= UPLIFT_POINTS,
+            "breaks": None if full["coached_rounds"] < MIN_ATTEMPTS else break_rate <= MAX_BREAK_RATE,
+        }
+        if None in checks.values():
+            status = "insufficient_data"
+        else:
+            status = "met" if all(checks.values()) else "missed"
+        bar.append(
+            {
+                "rung": full["rung"],
+                "reviewer_models": full["reviewer_models"],
+                "reviewer_profile": full["reviewer_profile"],
+                "builder_models": full["builder_models"],
+                "calibration": calibration,
+                "full": {"decided": full["decided"], "pass_rate": full["pass_rate"]},
+                "solo": None
+                if solo is None
+                else {"decided": solo["decided"], "pass_rate": solo["pass_rate"]},
+                "uplift_points": uplift,
+                "break_rate": break_rate,
+                "checks": checks,
+                "status": status,
+                "fallback": FALLBACK if status == "missed" else None,
+            }
+        )
+    return {
+        "schema": 1,
+        "bar": {
+            "calibration_caught": "5 of 6",
+            "uplift_points": UPLIFT_POINTS,
+            "min_decided_attempts": MIN_ATTEMPTS,
+            "max_break_rate": MAX_BREAK_RATE,
+        },
+        "cohorts": cohorts,
+        "calibrations": [
+            {"reviewer_profile": k[0], "reviewer_models": k[1], **v} for k, v in calibrations.items()
+        ],
+        "reviewer_models": bar,
+    }

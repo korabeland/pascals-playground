@@ -139,7 +139,7 @@ def test_night_retry__same_rung_history__requires_new_correction(rig, tmp_path, 
         rig.store.reserve(repeated, retry_at)
 
 
-def test_night_retry__same_night_reservation_precedes_correction(rig):
+def test_night_retry__identical_same_night_restart__refused_before_correction(rig):
     first = spec(rig.now, "failed-night")
     first = replace(first, approval=Approval("rung-approval", rig.now, "captain", "rung-binding"))
     rig.store.start(first, rig.now)
@@ -148,8 +148,38 @@ def test_night_retry__same_night_reservation_precedes_correction(rig):
 
     repeated = replace(first, attempt_id="same-night-restart")
     rig.store.start(repeated, rig.now)
-    with pytest.raises(Stop, match="night_used"):
+    with pytest.raises(Stop, match="night_repeat"):
         rig.store.reserve(repeated, rig.now)
+
+
+def test_night_slots__three_corrected_attempts__fourth_refused(rig):
+    """D12: about three sequential attempts per night; a fourth is refused."""
+    base = replace(spec(rig.now), approval=Approval("rung-approval", rig.now, "captain", "rung-binding"))
+    for n in range(1, 5):
+        attempt = replace(base, attempt_id=f"night-{n}", previous_errors=(f"correction {n}",))
+        rig.store.start(attempt, rig.now)
+        if n == 4:
+            with pytest.raises(Stop, match="night_used"):
+                rig.store.reserve(attempt, rig.now)
+        else:
+            rig.store.reserve(attempt, rig.now)
+            rig.store.finish(attempt.attempt_id, rig.now, "passed", "code_checks_passed")
+    next_night = rig.now + timedelta(days=1)
+    later = replace(base, attempt_id="next-night", previous_errors=("correction 5",))
+    rig.store.start(later, next_night)
+    rig.store.reserve(later, next_night)
+
+
+def test_night_slots__supervised_attempt_running__second_refused(rig):
+    """Several nightly attempts never overlap: a live supervisor lock refuses."""
+    first = spec(rig.now, "running")
+    rig.store.start(first, rig.now)
+    second = replace(first, attempt_id="concurrent", previous_errors=("other",))
+    rig.store.start(second, rig.now)
+    with rig.store.claim(first.attempt_id):
+        with pytest.raises(Stop, match="attempt_active"):
+            rig.store.reserve(second, rig.now)
+    rig.store.reserve(second, rig.now)
 
 
 def test_night_retry__changed_feedback__reuses_rung_approval(rig):

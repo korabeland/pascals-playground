@@ -53,10 +53,22 @@ class FakeGateway:
     transport = "fake"
 
     def __init__(
-        self, clock, profile_hash, models, modes=("instant",), *, cancel_delay=0, identity_changes=()
+        self,
+        clock,
+        profile_hash,
+        models,
+        modes=("instant",),
+        *,
+        cancel_delay=0,
+        identity_changes=(),
+        respond=None,
     ):
         self.clock, self.profile_hash, self.models = clock, profile_hash, models
         self.modes = modes
+        # respond(prompt, images) scripts a fake model's text; it never runs a model.
+        self.respond = respond
+        self.prompts = {}
+        self.images = {}
         self.cancel_delay = cancel_delay
         self.identity_changes = identity_changes
         self.calls = []
@@ -71,10 +83,12 @@ class FakeGateway:
                 identity = value
         return identity
 
-    def begin(self, request_id, prompt, cap, deadline):
+    def begin(self, request_id, prompt, cap, deadline, images=()):
         self.calls.append(request_id)
         self.active = request_id
         self.cap = cap
+        self.prompts[request_id] = prompt
+        self.images[request_id] = tuple(images)
 
     def poll(self, request_id):
         mode = self.modes[min(len(self.calls) - 1, len(self.modes) - 1)]
@@ -90,6 +104,10 @@ class FakeGateway:
             return Reply(self.calls[0], "duplicate delivery", 3)
         if mode == "oversized":
             return Reply(request_id, "too much", self.cap + 1)
+        if self.respond is not None and mode == "instant":
+            text = self.respond(self.prompts[request_id], self.images[request_id])
+            tokens = max(1, len(text.encode()) // 4)
+            return Reply(request_id, text, min(tokens, self.cap), cut_off=tokens > self.cap)
         return Reply(request_id, "fake answer", min(3, self.cap), cut_off=mode == "cutoff")
 
     def cancel(self, request_id):
@@ -139,3 +157,38 @@ class FakeChecker:
 
     def check(self):
         return self.checks
+
+
+class FakeFileChecker(FakeChecker):
+    """Deterministic page rules over FakeTools files, for review-loop tests.
+
+    rules maps a check name to a predicate over the written files. Optional
+    measure maps a check name to its measured evidence; by default a failing
+    check's evidence is the files it can see, so editing them is a change.
+    """
+
+    version = "p4r-fake-file-check-v1"
+
+    def __init__(self, tools, rules, *, measure=None, screenshots=()):
+        super().__init__()
+        self.tools, self.rules, self.measure = tools, rules, measure or {}
+        self.screenshots = list(screenshots)
+        self.rounds = 0
+
+    def check(self):
+        self.rounds += 1
+        return self.check_results()
+
+    def details(self):
+        files = dict(self.tools.files)
+        return {name: self.measure[name](files) if name in self.measure else files for name in self.rules}
+
+    def summary(self):
+        checks = self.check_results()
+        return {
+            "findings": sorted(name for name, passed in checks.items() if not passed),
+            "screenshots": self.screenshots,
+        }
+
+    def check_results(self):
+        return {name: bool(rule(self.tools.files)) for name, rule in self.rules.items()}

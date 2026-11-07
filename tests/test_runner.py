@@ -389,16 +389,29 @@ def test_counting__practice_failure__does_not_spend_rung_failure(rig):
     assert record["outcome"]["counts_as_failure"] is False
 
 
-def test_night__second_scored_attempt__refuses(rig):
+def test_night__identical_second_attempt__refuses_repeat(rig):
     assert rig(mode="night")["outcome"]["status"] == "passed"
     second = rig(mode="night", attempt_id="second")
-    assert second["outcome"]["kind"] == "night_used"
+    assert second["outcome"]["kind"] == "night_repeat"
+    assert second["outcome"]["counts_as_failure"] is False
 
 
-def test_night__practice_crash__consumes_night_attempt(rig):
+def test_night__three_distinct_attempts__fourth_night_used(rig):
+    """D12: several sequential nightly attempts, bounded at three."""
+    for n in range(1, 4):
+        record = rig(
+            mode="night", attempt_id=f"n{n}", spec_changes={"effective_settings": (("seed", str(n)),)}
+        )
+        assert record["outcome"]["status"] == "passed", n
+    fourth = rig(mode="night", attempt_id="n4", spec_changes={"effective_settings": (("seed", "4"),)})
+    assert fourth["outcome"]["kind"] == "night_used"
+    assert not events(fourth, "request")
+
+
+def test_night__practice_crash__consumes_night_slot_and_blocks_identical_restart(rig):
     rig(mode="night", rung=0, actions=(Request("identical"),), modes=("crash",))
     record = rig(mode="night", rung=0, attempt_id="practice-retry", actions=(Request("identical"),))
-    assert record["outcome"]["kind"] == "night_used"
+    assert record["outcome"]["kind"] == "night_repeat"
     assert not events(record, "request")
 
 
@@ -783,7 +796,8 @@ def test_night__daylight_saving_repeated_hour__same_night_reservation(rig):
     first = datetime(2026, 11, 1, 5, 30, tzinfo=timezone.utc)
     second = datetime(2026, 11, 1, 6, 30, tzinfo=timezone.utc)
     assert rig(mode="night", at=first)["outcome"]["status"] == "passed"
-    assert rig(mode="night", at=second, attempt_id="fold")["outcome"]["kind"] == "night_used"
+    # The identical repeat refusal proves the fold hour shares the night key.
+    assert rig(mode="night", at=second, attempt_id="fold")["outcome"]["kind"] == "night_repeat"
 
 
 def test_daylight_saving__spring_window_uses_elapsed_instants(rig):

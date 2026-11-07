@@ -21,6 +21,48 @@ def encode(value):
     return json.dumps(value, sort_keys=True, allow_nan=False, default=lambda x: x.isoformat())
 
 
+NIGHT_ATTEMPTS = 3  # D12, 2026-11-05: "Approve, several nightly".
+
+
+def inputs_key(spec):
+    """Work inputs without identity, approval or window: equal keys repeat work."""
+    values = asdict(spec)
+    for key in ("attempt_id", "parent_attempt", "approval", "admission_reference"):
+        values.pop(key)
+    for key in ("window_start", "window_end"):
+        values.pop(key)
+    return digest(values)
+
+
+def builder_request_key(spec):
+    """What fixes a review attempt's first builder request: models, settings, brief, feedback.
+
+    Paired arms on one task share it unless a recorded seed or other setting
+    differs. Two such attempts in one night would send the same request twice.
+    """
+    review = spec.review
+    if review is None or review.arm == "calibration":
+        return None
+    return digest([spec.models, spec.effective_settings, spec.brief, spec.previous_errors])
+
+
+def review_start(spec):
+    review = spec.review
+    return {
+        "arm": review.arm,
+        "reviewer_profile_hash": review.reviewer_profile_hash,
+        "reviewer_models": review.reviewer_models,
+        "allowances": {
+            "builder": {"limit": review.builder_requests, "used": 0},
+            "reviewer": {"limit": review.reviewer_requests, "used": 0},
+        },
+        "shared_elapsed_limit_seconds": spec.limits.elapsed_seconds,
+        "rounds": [],
+        "calibration": None,
+        "stop": None,
+    }
+
+
 def times(now):
     return {"utc": now.astimezone(timezone.utc).isoformat(), "eastern": now.astimezone(EASTERN).isoformat()}
 
@@ -99,7 +141,9 @@ class Records:
                 "mode": spec.mode,
                 "rung": spec.rung,
                 "theme": spec.theme,
-                "scored": spec.rung > 0,
+                # Solo baselines and reviewer calibration are comparisons, not
+                # scored attempts; they never spend a rung failure.
+                "scored": spec.rung > 0 and (spec.review is None or spec.review.arm == "full"),
             },
             "approval": {
                 "day": asdict(spec.approval) if spec.approval else None,
@@ -140,8 +184,11 @@ class Records:
                 "shelf_manifest": spec.shelf_manifest,
                 "skill_hashes": spec.skill_hashes,
                 "previous_errors": spec.previous_errors,
+                "inputs_key": inputs_key(spec),
+                "builder_request_key": builder_request_key(spec),
             },
             "checker": {"version": None, "setup": "not_run", "checks": {}, "verdict": "not_run"},
+            "review": None if spec.review is None else review_start(spec),
             "outcome": None,
             "written_grade": None,
             "log": [],
@@ -155,13 +202,7 @@ class Records:
             if self._has_unreleased_staged_request(db, spec.attempt_id):
                 raise Stop("upstream_release_unproven", "setup_failure")
             if spec.mode == "night":
-                try:
-                    db.execute(
-                        "INSERT INTO reservations VALUES (?,?)",
-                        ("night:" + night_key(now), spec.attempt_id),
-                    )
-                except sqlite3.IntegrityError:
-                    raise Stop("night_used", "setup_failure") from None
+                self._reserve_night(db, spec, now)
             failures = 0
             failed_retries = []
             for (value,) in db.execute("SELECT terminal FROM attempts WHERE terminal IS NOT NULL"):
@@ -192,10 +233,74 @@ class Records:
                 except sqlite3.IntegrityError:
                     raise Stop("approval_used", "setup_failure") from None
 
-    def reserve_request(self, spec, now, prompt):
+    def _reserve_night(self, db, spec, now):
+        """Up to NIGHT_ATTEMPTS sequential attempts per Eastern night (D12).
+
+        Attempts never overlap: another attempt whose supervisor still holds
+        its lock refuses this one. Each slot is consumed by any started
+        attempt, including crashes. Identical work inputs cannot repeat
+        within a night (R19); arms and recorded seeds are part of those inputs.
+        Review arms that would open with the same builder request are refused
+        here too, as a setup failure, instead of failing mid-attempt.
+        """
+        night = night_key(now)
+        rows = db.execute(
+            "SELECT key,id FROM reservations WHERE key LIKE ?", ("night:" + night + "%",)
+        ).fetchall()
+        used = {attempt for _, attempt in rows}
+        others = [
+            attempt_id
+            for attempt_id, terminal in db.execute(
+                "SELECT id,terminal FROM attempts WHERE id<>?", (spec.attempt_id,)
+            )
+            if terminal is None
+        ]
+        if any(self._supervised(attempt_id) for attempt_id in others):
+            raise Stop("attempt_active", "setup_failure")
+        repeat, opening = inputs_key(spec), builder_request_key(spec)
+        for (value,) in db.execute(
+            "SELECT start FROM attempts WHERE id IN (%s)" % ",".join("?" * len(used)), tuple(used)
+        ):
+            earlier = json.loads(value)["brief_and_inputs"]
+            if earlier.get("inputs_key") == repeat or (
+                opening is not None and earlier.get("builder_request_key") == opening
+            ):
+                raise Stop("night_repeat", "setup_failure")
+        for slot in range(1, NIGHT_ATTEMPTS + 1):
+            try:
+                db.execute(
+                    "INSERT INTO reservations VALUES (?,?)", (f"night:{night}:{slot}", spec.attempt_id)
+                )
+                return slot
+            except sqlite3.IntegrityError:
+                continue
+        raise Stop("night_used", "setup_failure")
+
+    def _supervised(self, attempt_id):
+        path = self.root / (digest(attempt_id) + ".lock")
+        try:
+            fd = os.open(path, os.O_RDWR)
+        except FileNotFoundError:
+            return False
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+        else:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+            return False
+        finally:
+            os.close(fd)
+
+    def reserve_request(self, spec, now, prompt, role="builder"):
         # Night fingerprint persists across crashes and unscored practice attempts.
+        # It hashes the effective request: role, resolved model and applied
+        # settings (such as a recorded seed) plus the exact prompt.
         scope = night_key(now) if spec.mode == "night" else spec.attempt_id
-        key = "request:" + digest([scope, prompt])
+        models = spec.models
+        if role == "reviewer":
+            models = (spec.review.reviewer_profile_hash, spec.review.reviewer_models)
+        key = "request:" + digest([scope, role, models, spec.effective_settings, prompt])
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
             if self._has_unreleased_staged_request(db, spec.attempt_id):
@@ -276,6 +381,16 @@ class Records:
                     resources["peak_" + key] = max(resources["peak_" + key], data[key])
             elif kind in ("request", "tool"):
                 record["resources"]["requests" if kind == "request" else "tool_calls"] += 1
+                if kind == "request" and record.get("review") and data.get("role"):
+                    record["review"]["allowances"][data["role"]]["used"] += 1
+            elif kind == "review_round" and record.get("review"):
+                record["review"]["rounds"].append(data)
+            elif kind == "review_note" and record.get("review") and record["review"]["rounds"]:
+                record["review"]["rounds"][-1]["reviewer"] = data
+            elif kind == "review_calibration" and record.get("review"):
+                record["review"]["calibration"] = data
+            elif kind == "review_stop" and record.get("review"):
+                record["review"]["stop"] = data
             elif kind == "checker":
                 record["checker"] = data
                 if data.get("version") == "p3-deterministic-v1":
@@ -338,6 +453,25 @@ class Records:
                 "UPDATE attempts SET terminal=? WHERE id=? AND terminal IS NULL", (encode(record), attempt_id)
             )
         return self.read(attempt_id)
+
+    def terminal(self):
+        """Every closed record, oldest first, for scoring and reports."""
+        with self.connect() as db:
+            rows = db.execute("SELECT terminal FROM attempts WHERE terminal IS NOT NULL ORDER BY rowid")
+            return [json.loads(value) for (value,) in rows]
+
+    def reviewer_calibrated(self, review):
+        """Screenshot comments are trusted only after this reviewer's calibration."""
+        latest = None
+        for record in self.terminal():
+            data = (record.get("review") or {}).get("calibration")
+            if (
+                data
+                and data["reviewer_profile_hash"] == review.reviewer_profile_hash
+                and [list(m) for m in data["reviewer_models"]] == [list(m) for m in review.reviewer_models]
+            ):
+                latest = data
+        return bool(latest and latest["passed"])
 
     def correct(self, attempt_id, correction):
         self.read(attempt_id)

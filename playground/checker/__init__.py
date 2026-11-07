@@ -377,6 +377,10 @@ class BrowserChecker:
             raise RuntimeError("calibration requires known-good readiness")
         return self._run(calibration_rule=rule, cut_off=cut_off, calibration_timeout=timeout)
 
+    def details(self):
+        """Measured evidence per check from the last round, for the P4R stuck rule."""
+        return dict((self.last_result or {}).get("checks", {}))
+
     def bind_emit(self, emit):
         self.emit = emit
 

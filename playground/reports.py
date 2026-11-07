@@ -27,6 +27,32 @@ def summary(record):
         },
         "approval": record["approval"],
         "model_and_profile": record["model_and_profile"],
+        **({"review": review_summary(record["review"])} if record.get("review") else {}),
+    }
+
+
+def review_summary(review):
+    """Arm, reviewer identity, each role's allowance and the per-round log."""
+    calibration = review.get("calibration")
+    return {
+        "arm": review["arm"],
+        "reviewer_models": review["reviewer_models"],
+        "reviewer_profile_hash": review["reviewer_profile_hash"],
+        "allowances": review["allowances"],
+        "shared_elapsed_limit_seconds": review["shared_elapsed_limit_seconds"],
+        "rounds": len(review["rounds"]),
+        "stop": review["stop"],
+        "round_log": [
+            {
+                key: item.get(key)
+                for key in ("round", "changed", "failed", "fixed", "broke", "skills_opened", "tools_called")
+            }
+            | {"reviewer_status": (item.get("reviewer") or {}).get("status")}
+            for item in review["rounds"]
+        ],
+        "calibration": None
+        if calibration is None
+        else {k: calibration[k] for k in ("caught", "of", "bar", "passed")},
     }
 
 
@@ -77,16 +103,25 @@ def eval_row(record):
         "backend_type": record["local_only_proof"]["mode"],
         "backend_name": "playground-offline",
         "harness": "pascals-playground",
-        "harness_version": "p4-build-only-v1",
+        "harness_version": "p4r-review-loop-v1" if record.get("review") else "p4-build-only-v1",
         "task_pack": "playground",
         "task": f"rung-{report['rung']}",
         "sampling_params": json.dumps(record["model_and_profile"]["applied"]),
         "status": report["outcome"]["status"],
         "failure_reason": "" if report["outcome"]["status"] == "passed" else report["outcome"]["kind"],
         "wall_time_s": report["resources"]["elapsed_seconds"],
-        "condition": "playground-offline-unscored-export",
+        "condition": condition(record),
         "notes": report["grade"],
     }
+
+
+def condition(record):
+    """Keep full-process, solo and each reviewer model apart in exports too."""
+    review = record.get("review")
+    if not review:
+        return "playground-offline-unscored-export"
+    reviewer = "+".join(tag for tag, _ in review["reviewer_models"]) or "none"
+    return f"playground-offline-unscored-export:{review['arm']}:reviewer={reviewer}"
 
 
 def export_evals(records, attempt_id):

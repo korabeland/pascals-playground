@@ -129,12 +129,12 @@ def test_tenant__clock_crosses_six__sticky_refusal(tenant_rig):
 
 
 @pytest.mark.parametrize("rung", [0, 1])
-def test_tenant__second_attempt_after_restart__night_already_used(tenant_rig, rig, rung):
+def test_tenant__identical_attempt_after_restart__refused_as_repeat(tenant_rig, rig, rung):
     _, _, first = tenant_rig(attempt_id="first", rung=rung)
     first()
     _, _, second = tenant_rig(attempt_id="second", rung=rung)
     result, _ = second()
-    assert result["outcome"]["kind"] == "night_used"
+    assert result["outcome"]["kind"] == "night_repeat"
     assert result["resources"]["requests"] == 0
 
 

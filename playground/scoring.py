@@ -16,6 +16,7 @@ UPLIFT_POINTS = 15
 MIN_ATTEMPTS = 10
 MAX_BREAK_RATE = 0.1
 FALLBACK = "solo loop: checker failures straight to the builder, fully local"
+TOOL_SET = digest(["read", "write"])
 
 
 def _models(value):
@@ -35,11 +36,12 @@ def cohort_key(record):
         "task_identity": record["brief_and_inputs"].get("brief_hash"),
         "checker": record["checker"].get("version"),
         "skills": digest(record["brief_and_inputs"].get("skill_hashes", [])),
+        "tools": TOOL_SET,
     }
 
 
 def _baseline_key(key):
-    return {k: key[k] for k in ("rung", "builder_models", "builder_profile", "checker", "skills", "task_identity", "reviewer_models", "reviewer_profile")}
+    return {k: key[k] for k in ("rung", "builder_models", "builder_profile", "checker", "skills", "tools", "task_identity", "reviewer_models", "reviewer_profile")}
 
 
 def _cohort(key, records):
@@ -120,6 +122,13 @@ def score(records):
             status = "met" if all(checks.values()) else "missed"
         bar.append(
             {
+                "cohort": {
+                    key: full[key]
+                    for key in (
+                        "rung", "arm", "builder_models", "builder_profile", "reviewer_models",
+                        "reviewer_profile", "review_mode", "task_identity", "checker", "skills", "tools",
+                    )
+                },
                 "rung": full["rung"],
                 "reviewer_models": full["reviewer_models"],
                 "reviewer_profile": full["reviewer_profile"],

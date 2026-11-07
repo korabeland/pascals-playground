@@ -242,7 +242,11 @@ class Attempt:
             # are rechecked immediately before spending the one-run reservation.
             self.guard.approval()
             self.guard.check(admission=True)
-            review_mode = self.records.reserve(spec, services.clock.now())
+            review_mode = self.records.reserve(
+                spec,
+                services.clock.now(),
+                checker_version=getattr(services.checker, "version", None),
+            )
             self.review_mode = review_mode
             if spec.review is not None:
                 self.emit("review_mode", {"mode": review_mode})

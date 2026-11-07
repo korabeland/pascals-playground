@@ -33,7 +33,7 @@ identity change during an attempt is configuration drift.
    the workspace, never the shelf.
 2. The independent checker runs once.
 3. In the full arm, a separate reviewer conversation starts fresh from its pack
-   and returns exactly three lines: `DIAGNOSIS`, `NEXT STEP` and `CHECK`, in plain
+   and returns exactly two lines: `DIAGNOSIS` and `NEXT STEP`, in plain
    words, under 700 characters. A note with code, several steps, a wrong shape or
    too much length is dropped. The builder then gets the checker failures
    instead.
@@ -100,9 +100,8 @@ error, external request, timeout and cut-off output) and records the checker's
 own result for each. `p3_observe(make_checker)` supplies that result from the P3
 browser checker's calibration run. `Calibration(cases)` gives the reviewer the
 page, generic checker results and screenshots. The grader keeps a fixed rubric
-that requires a positive diagnosis of the broken behavior and rejects a
-contradictory diagnosis. The reviewer's `CHECK` line does not determine the
-score. Five of six is a pass.
+that requires a positive diagnosis of the broken behavior. Each diagnosis can
+match only its one fixture. Five of six is a pass.
 
 ## Scoring
 

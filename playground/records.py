@@ -199,7 +199,7 @@ class Records:
         with self.connect() as db:
             db.execute("INSERT INTO attempts(id,start) VALUES (?,?)", (spec.attempt_id, encode(record)))
 
-    def reserve(self, spec, now):
+    def reserve(self, spec, now, checker_version=None):
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
             if self._has_unreleased_staged_request(db, spec.attempt_id):
@@ -208,7 +208,7 @@ class Records:
                 self._reserve_night(db, spec, now)
             terminal_records = [json.loads(value) for (value,) in db.execute("SELECT terminal FROM attempts WHERE terminal IS NOT NULL")]
             failures = 0
-            actual_review_mode = self.review_mode(spec, terminal_records)
+            actual_review_mode = self.review_mode(spec, terminal_records, checker_version)
             comparison_counts = {}
             for record in terminal_records:
                 data = record.get("review") or {}
@@ -525,15 +525,27 @@ class Records:
                 latest = data
         return bool(latest is not None and not latest["passed"])
 
-    def review_mode(self, spec, records=None):
+    def review_mode(self, spec, records=None, checker_version=None):
         review = spec.review
         if review is None or review.arm != "full":
             return review.arm if review else "fixed"
         from .scoring import score
 
+        expected = {
+            "rung": spec.rung,
+            "arm": "full",
+            "builder_models": tuple(tuple(model) for model in spec.models),
+            "builder_profile": spec.profile_hash,
+            "reviewer_models": tuple(tuple(model) for model in review.reviewer_models),
+            "reviewer_profile": review.reviewer_profile_hash,
+            "review_mode": "full",
+            "task_identity": digest(spec.brief),
+            "checker": checker_version,
+            "skills": digest(spec.skill_hashes),
+            "tools": digest(["read", "write"]),
+        }
         missed_bar = any(
-            row["reviewer_models"] == review.reviewer_models
-            and row["reviewer_profile"] == review.reviewer_profile_hash
+            row["cohort"] == expected
             and row["status"] == "missed"
             for row in score(self.terminal() if records is None else records)["reviewer_models"]
         )

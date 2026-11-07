@@ -42,12 +42,20 @@ CALIBRATION_FIXTURES = {
 }
 CALIBRATION_BAR = 5  # Of the six deliberately broken fixtures.
 CALIBRATION_RUBRIC = {
-    "rung0-blank-canvas": (("blank canvas", "canvas is blank", "blank screen", "black canvas"), ("not blank", "canvas responds", "canvas is visible")),
-    "rung0-no-mouse-response": (("ignores the mouse", "mouse does not work", "mouse does not respond", "no mouse response"), ("responds to the mouse", "mouse works", "mouse response works")),
-    "rung0-console-error": (("console error", "script error", "page error", "script crashes"), ("without errors", "no error", "no errors")),
-    "rung0-external-request": (("external request", "remote request", "external network", "unapproved request"), ("no external request", "no remote request", "network stays local")),
-    "rung0-timeout": (("load hangs", "loading hangs", "request times out", "stylesheet hangs", "stylesheet request hangs", "page times out"), ("loads without delay", "loads normally", "does not time out")),
-    "rung0-truncated-output": (("reply is cut off", "response was cut off", "response is truncated", "output is incomplete", "reply is incomplete"), ("reply is complete", "response is complete", "output is complete")),
+    "rung0-blank-canvas": ("blank canvas", "canvas is blank", "blank screen"),
+    "rung0-no-mouse-response": ("ignores the mouse", "mouse does not respond", "no mouse response"),
+    "rung0-console-error": ("console error", "script error", "page error"),
+    "rung0-external-request": ("external request", "external network request", "remote request", "unapproved request"),
+    "rung0-timeout": ("stylesheet request hangs", "page load hangs", "request times out"),
+    "rung0-truncated-output": ("response was cut off", "response is truncated", "output is incomplete"),
+}
+CALIBRATION_CONTRARY = {
+    "rung0-blank-canvas": ("not a blank canvas", "canvas responds", "canvas is visible"),
+    "rung0-no-mouse-response": ("responds to the mouse", "mouse works", "mouse response works"),
+    "rung0-console-error": ("without errors", "no error", "no errors"),
+    "rung0-external-request": ("no external request", "no remote request", "network stays local"),
+    "rung0-timeout": ("loads without delay", "loads normally", "does not time out"),
+    "rung0-truncated-output": ("reply is complete", "response is complete", "output is complete"),
 }
 
 BUILDER_INSTRUCTIONS = """You are the builder in a local Playground attempt. You write every line of the page.
@@ -66,14 +74,14 @@ You cannot end the attempt, pass it or change any limit. The independent checker
 Read the brief, the page code, the checker results and any screenshots.
 Reply with exactly three lines, in plain words, under 700 characters in total:
 DIAGNOSIS: <what is wrong and why, in plain words>
-NEXT STEP: <one next step for the builder>
-CHECK: <the one failing check or finding this addresses>"""
+NEXT STEP: <one next step for the builder>"""
 
 CODE_PATTERN = re.compile(
     r"[`{}<>;]|=>|\b(?:const|let|var)\s+\w+\s*=|\bfunction\s*\w*\s*\(|"
-    r"\w+(?:\.\w+)+\s*(?:=|\+\+|--)|\b[A-Za-z_$]\w*\s*\([^)]*\)"
+    r"\b[A-Za-z_$]\w*(?:\.[A-Za-z_$]\w*)*\s*(?:[+*/-]?=|\+\+|--)|"
+    r"(?:\b[A-Za-z_$]\w+(?:\.[A-Za-z_$]\w+)+\s*\(|\b[A-Za-z_$]\w*\()"
 )
-NOTE_FIELDS = ("DIAGNOSIS", "NEXT STEP", "CHECK")
+NOTE_FIELDS = ("DIAGNOSIS", "NEXT STEP")
 
 
 def tokens(text):
@@ -91,7 +99,7 @@ def sha(text):
 
 
 def parse_note(text):
-    """Return (note, problem). A valid note is three plain-words lines, no code."""
+    """Return (note, problem). A valid note is two plain-words lines, no code."""
     if len(text) > NOTE_CHARS:
         return None, "over_length"
     fields = {}
@@ -112,7 +120,6 @@ def parse_note(text):
     return {
         "diagnosis": fields["DIAGNOSIS"],
         "next_step": fields["NEXT STEP"],
-        "check": fields["CHECK"],
     }, None
 
 
@@ -226,6 +233,16 @@ def reviewer_pack(*, brief, files, checks, findings, screenshots, round_no):
         # No round number: identical code and results make an identical request.
         header="PLAYGROUND REVIEWER PACK v1",
     )
+
+
+def calibration_matches(diagnosis):
+    value = diagnosis.lower()
+    return {
+        name
+        for name, required in CALIBRATION_RUBRIC.items()
+        if any(term in value for term in required)
+        and not any(term in value for term in CALIBRATION_CONTRARY[name])
+    }
 
 
 @dataclass
@@ -376,8 +393,7 @@ class ReviewLoop:
         if state.note:
             guidance = _section(
                 "Latest reviewer note",
-                f"Diagnosis: {state.note['diagnosis']}\nNext step: {state.note['next_step']}\n"
-                f"Check: {state.note['check']}",
+                f"Diagnosis: {state.note['diagnosis']}\nNext step: {state.note['next_step']}",
             )
         elif round_no > 1:
             guidance = _section("Latest checker failures", checker_text(state.checks, state.findings))
@@ -497,9 +513,8 @@ class Calibration:
                 round_no=n,
             )
             note, status = ask_reviewer(attempt, pack, images, seen)
-            required, contrary = CALIBRATION_RUBRIC[case["name"]]
             diagnosis = note["diagnosis"].lower() if note else ""
-            caught = any(cue in diagnosis for cue in required) and not any(cue in diagnosis for cue in contrary)
+            caught = calibration_matches(diagnosis) == {case["name"]}
             results.append(
                 {
                     "fixture": case["name"],

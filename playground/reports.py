@@ -39,6 +39,8 @@ def review_summary(review):
         "mode": review.get("mode", {}).get("mode", "unrecorded"),
         "reviewer_models": review["reviewer_models"],
         "reviewer_profile_hash": review["reviewer_profile_hash"],
+        "comparison_reviewer_models": review.get("comparison_reviewer_models", ()),
+        "comparison_reviewer_profile_hash": review.get("comparison_reviewer_profile_hash"),
         "allowances": review["allowances"],
         "shared_elapsed_limit_seconds": review["shared_elapsed_limit_seconds"],
         "rounds": len(review["rounds"]),
@@ -122,11 +124,16 @@ def condition(record):
     if not review:
         return "playground-offline-unscored-export"
     mode = review.get("mode", {}).get("mode", "unrecorded")
-    identity = review["reviewer_models"] if mode == "full" else ()
-    reviewer = "+".join(f"{tag}@{digest}" for tag, digest in identity) or "none"
-    profile = review["reviewer_profile_hash"] if mode == "full" else "none"
-    arm = "full" if mode == "full" else mode
-    return f"playground-offline-unscored-export:{arm}:reviewer={reviewer}:profile={profile}"
+    if mode in ("full", "calibration"):
+        reviewer = "+".join(f"{tag}@{sha}" for tag, sha in review["reviewer_models"]) or "none"
+        profile = review["reviewer_profile_hash"] or "none"
+        role = "reviewer"
+    else:
+        identity = review.get("comparison_reviewer_models") or review["reviewer_models"]
+        reviewer = "+".join(f"{tag}@{sha}" for tag, sha in identity) or "none"
+        profile = review.get("comparison_reviewer_profile_hash") or review["reviewer_profile_hash"] or "none"
+        role = "comparison_reviewer"
+    return f"playground-offline-unscored-export:{mode}:{role}={reviewer}:profile={profile}"
 
 
 def export_evals(records, attempt_id):

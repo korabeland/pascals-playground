@@ -1,0 +1,135 @@
+# P4R: Playground review loop
+
+P4R adds a local reviewer that coaches the builder inside an attempt. The
+deterministic checker remains the only pass/fail gate; the visual checker stays
+deferred. The review process is due diligence and an attempt to raise the success
+rate, not a lesser result. P4R is built and tested against fake builder and
+reviewer models only. No model is loaded or called, and there is no live reviewer
+transport: the runner refuses any reviewer that is not the in-process fake.
+
+## Arms
+
+`Spec.review` is a `Review` bound into the approved inputs, so an approval for one
+arm cannot run another.
+
+- `full`: builder plus reviewer. This is the headline, scored result.
+- `solo`: builder only. Checker failures go straight to the builder. Solo
+  baselines are unscored comparisons and never spend a rung failure. Solo is also
+  the fallback if the success bar is missed.
+- `calibration`: reviewer only, on rung 0, unscored. See below.
+
+The reviewer is named by its resolved model tags and digests and a reviewer
+profile hash. The planned reviewers are the same 35B in a fresh conversation and
+DFlash2 (`qwen3.8:27b-dflash2-nvfp4-64k`) as the paired comparison. A reviewer
+identity change during an attempt is configuration drift.
+
+## Rounds
+
+`ReviewLoop` is passed to `run_attempt` in place of scripted actions. Each round:
+
+1. The builder starts fresh from its starting pack. It may ask to read files
+   (up to four steps per round) and then writes complete page files through the
+   confined tools. It may write only `.html`, `.css`, `.js` or `.json` files in
+   the workspace, never the shelf.
+2. The independent checker runs once.
+3. In the full arm, a separate reviewer conversation starts fresh from its pack
+   and returns exactly three lines: `DIAGNOSIS`, `NEXT STEP` and `CHECK`, in plain
+   words, under 700 characters. A note with code, several steps, a wrong shape or
+   too much length is dropped. The builder then gets the checker failures
+   instead.
+
+An attempt ends only on a checker pass, a hard limit, or the stuck rule: the same
+failing check three rounds running with no change in its measured evidence. The
+runner never reads the reviewer's words for control, so the reviewer cannot end
+an attempt, pass it or extend a limit. A reviewer timeout, cut-off or bad reply
+loses that round's note only; the request is cancelled and the attempt continues.
+An identical reviewer pack is never sent twice (R19).
+
+## Starting packs
+
+Both packs stay within 32,000 estimated tokens, about half the 64k window, and
+replies are capped to fit the rest.
+
+- Builder pack: instructions, brief, approved previous-error feedback, the
+  runner-written attempt log, the latest reviewer note (or checker failures),
+  a manifest of page files, then requested reads and the files it last wrote.
+  Files that do not fit are listed as omitted and can be read on request.
+- Reviewer pack: instructions, brief, checker results, screenshot descriptors and
+  page code. It never contains the builder's chat or reasoning.
+
+The attempt log has one line per round: what changed, which checks failed, fixed
+or broke, and the reviewer's next step or why there was none.
+
+Screenshots are the checker's own reduced, fixed-seed captures, at most three.
+They reach a reviewer only after that exact reviewer (profile and models) has
+passed calibration.
+
+## Limits
+
+One shared absolute time limit covers both roles (`Limits.elapsed_seconds`).
+Each role has its own request allowance, for example builder 60 and reviewer 20;
+together they must fit `Limits.requests`. A spent builder allowance ends the
+attempt. A spent reviewer allowance only stops the notes. The record and the
+terminal report show each allowance's limit and use.
+
+## Records and reports
+
+Each record gains a `review` section with the arm, reviewer identity, allowances,
+the shared time limit, the stop reason and one entry per round. A round entry
+lists changed files, failed, fixed and broken checks, whether a reviewer note
+preceded it, the skills opened, the tools called and the reviewer's status. This
+is the evidence for the morning pass on which skills and tools helped. Skills
+stay frozen during runs.
+
+Eval exports keep the arm and reviewer model in the `condition` column.
+
+## Nights
+
+Up to three sequential attempts may run per Eastern night, inside Nightshift's
+window with captain work first. [nightshift-p4.md](nightshift-p4.md) has the
+reservation rules. Paired arms on the same task open with the same builder
+request, so each arm in one night needs a distinct recorded seed or other input.
+Without one, the reservation refuses the later arm as a setup failure before any
+request.
+
+## Calibration
+
+`calibration_cases(fixtures, root, observe)` copies P3's rung 0 known-good page,
+applies each of six one-defect edits (blank canvas, no mouse response, console
+error, external request, timeout and cut-off output) and records the checker's
+own result for each. `p3_observe(make_checker)` supplies that result from the P3
+browser checker's calibration run. `Calibration(cases)` then gives the reviewer
+exactly the pack it would get in an attempt. A case is caught when the note's
+`CHECK` names the fixture's expected finding. Five of six is a pass.
+
+## Scoring
+
+`python3 -m playground score --records <private records dir>` groups closed
+records into cohorts by rung, arm, builder model and profile, reviewer model and
+profile, checker version and skills. Full-process, solo and each reviewer model
+stay apart. For each reviewer model the fixed bar is:
+
+- calibration caught at least 5 of 6 broken fixtures;
+- full process passes at least 15 percentage points more often than the matching
+  solo baseline, over at least 10 decided attempts in each;
+- rounds after a reviewer note break a previously passing check in no more than
+  1 in 10, over at least 10 such rounds.
+
+Too little data reports `insufficient_data`. A missed bar names the fallback:
+checker failures straight to the builder, fully local. Aborts and setup failures
+are counted but excluded from pass rates.
+
+## Verification and limits
+
+`./scripts/test` covers the loop with fake builder, reviewer and checker
+services. That includes note delivery, the reviewer's lack of control, rejected
+notes, stalled reviewer requests, the shared clock, both allowances, the stuck
+rule, pack size, screenshot trust, calibration's 5 of 6 boundary, paired-arm
+nights and each part of the scoring bar. The calibration adapter is tested with a
+stand-in for the browser checker. No real browser calibration, model reviewer or
+night run has been performed. Those belong to later approved phases.
+
+The existing ladder rules still apply to full-process arms: three scored failures
+pause a rung, and a night retry after a failure needs new previous-error
+feedback. Running ten or more attempts per arm and rung therefore depends on how
+those rules are applied to the comparison, which is not decided here.

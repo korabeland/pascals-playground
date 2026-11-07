@@ -20,6 +20,8 @@ playground/
   sandbox.py         confined file tools
   fakes.py           fake clock, gateway, checker, tools and host signals
   transport.py       explicit allow-list and supervisor-owned cancellation
+  review.py          P4R review loop, starting packs and reviewer calibration
+  scoring.py         P4R cohorts and the fixed success bar
   pascal/            frozen Pascal adapter with source hashes
 tests/
   conftest.py        shared offline attempt setup
@@ -27,6 +29,7 @@ tests/
   test_pascal.py     staged mock transport, activity, cleanup and recovery
   test_records.py    durability, crash recovery and immutability
   test_sandbox.py    real kernel confinement and owned-process cleanup
+  test_review.py     P4R loop, packs, limits, calibration and scoring with fakes
 ```
 
 P3 checker tests and page fixtures use `tests/checker/`, `tests/fixtures/known-good/` and `tests/fixtures/broken/`. Broken fixtures contain an exact expected finding and one deterministic edit to a known-good page. The materializer refuses ambiguous edits. The fakes power the runner safety tests, so they live in the runtime package rather than being duplicated under tests.

@@ -285,6 +285,8 @@ class Records:
         rows = db.execute(
             "SELECT key,id FROM reservations WHERE key LIKE ?", ("night:" + night + "%",)
         ).fetchall()
+        if len(rows) >= NIGHT_ATTEMPTS:
+            raise Stop("night_used", "setup_failure")
         used = {attempt for _, attempt in rows}
         others = [
             attempt_id

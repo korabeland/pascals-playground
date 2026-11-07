@@ -72,7 +72,7 @@ REVIEWER_INSTRUCTIONS = """You are the reviewer in a local Playground attempt, i
 You coach the builder. You write no code and never quote code. The builder writes every line.
 You cannot end the attempt, pass it or change any limit. The independent checker alone decides.
 Read the brief, the page code, the checker results and any screenshots.
-Reply with exactly three lines, in plain words, under 700 characters in total:
+Reply with exactly two lines, in plain words, under 700 characters in total:
 DIAGNOSIS: <what is wrong and why, in plain words>
 NEXT STEP: <one next step for the builder>"""
 

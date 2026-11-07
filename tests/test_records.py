@@ -8,7 +8,7 @@ import pytest
 
 from playground.contracts import Approval, Limits, Spec
 from playground.records import Records
-from playground.gates import Stop
+from playground.gates import Stop, night_key
 
 
 def spec(now, name="abandoned"):
@@ -168,6 +168,31 @@ def test_night_slots__three_corrected_attempts__fourth_refused(rig):
     later = replace(base, attempt_id="next-night", previous_errors=("correction 5",))
     rig.store.start(later, next_night)
     rig.store.reserve(later, next_night)
+
+
+def test_night_slots__legacy_reservation_counts_toward_limit(rig):
+    legacy = spec(rig.now, "legacy-night-attempt")
+    rig.store.start(legacy, rig.now)
+    with rig.store.connect() as db:
+        db.execute(
+            "INSERT INTO reservations VALUES (?,?)",
+            (f"night:{night_key(rig.now)}", legacy.attempt_id),
+        )
+    rig.store.finish(legacy.attempt_id, rig.now, "passed", "code_checks_passed")
+
+    for n in range(2, 5):
+        attempt = replace(
+            legacy,
+            attempt_id=f"after-legacy-{n}",
+            previous_errors=(f"correction {n}",),
+        )
+        rig.store.start(attempt, rig.now)
+        if n == 4:
+            with pytest.raises(Stop, match="night_used"):
+                rig.store.reserve(attempt, rig.now)
+        else:
+            rig.store.reserve(attempt, rig.now)
+            rig.store.finish(attempt.attempt_id, rig.now, "passed", "code_checks_passed")
 
 
 def test_night_slots__supervised_attempt_running__second_refused(rig):

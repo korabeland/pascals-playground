@@ -64,6 +64,8 @@ class Review:
     reviewer_requests: int = 20
     reviewer_profile_hash: str | None = None
     reviewer_models: tuple[tuple[str, str], ...] = ()
+    comparison_reviewer_models: tuple[tuple[str, str], ...] = ()
+    comparison_reviewer_profile_hash: str | None = None
     builder_steps: int = 4
 
     def validate(self, limits, rung):
@@ -77,6 +79,9 @@ class Review:
         reviewed = self.arm in ("full", "calibration")
         if reviewed != bool(self.reviewer_models) or reviewed != bool(self.reviewer_profile_hash):
             raise ValueError("reviewed arms need a resolved reviewer; solo has none")
+        comparison = self.arm == "solo"
+        if comparison != bool(self.comparison_reviewer_models) or comparison != bool(self.comparison_reviewer_profile_hash):
+            raise ValueError("solo baselines need the current comparison reviewer identity")
         if any(not tag or not sha for tag, sha in self.reviewer_models):
             raise ValueError("reviewer models require resolved tags and digests")
         if reviewed and self.reviewer_requests < 1:

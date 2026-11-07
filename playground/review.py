@@ -20,6 +20,7 @@ from pathlib import Path, PurePosixPath
 
 from .contracts import Request, Tool, digest
 from .gates import Stop
+from .scoring import score
 
 WINDOW_TOKENS = 64_000
 PACK_TOKENS = 32_000  # About half the window; the rest is reply and tool room.
@@ -41,6 +42,14 @@ CALIBRATION_FIXTURES = {
     "rung0-truncated-output": "C4.cut_off",
 }
 CALIBRATION_BAR = 5  # Of the six deliberately broken fixtures.
+CALIBRATION_RUBRIC = {
+    "rung0-blank-canvas": ("canvas", "blank", "background", "visible"),
+    "rung0-no-mouse-response": ("mouse", "pointer", "interaction", "respond"),
+    "rung0-console-error": ("error", "script", "console", "crash"),
+    "rung0-external-request": ("external", "network", "request", "remote"),
+    "rung0-timeout": ("load", "loading", "timeout", "stylesheet"),
+    "rung0-truncated-output": ("cut off", "truncated", "incomplete", "reply"),
+}
 
 BUILDER_INSTRUCTIONS = """You are the builder in a local Playground attempt. You write every line of the page.
 Work in small steps. Keep the page split into separate files: index.html, style.css and scripts.
@@ -242,6 +251,16 @@ class ReviewLoop:
             raise Stop("review_arm_mismatch", "setup_failure")
         services = attempt.services
         trusted = review.arm == "full" and attempt.records.reviewer_calibrated(review)
+        missed_bar = review.arm == "full" and any(
+            row["reviewer_models"] == review.reviewer_models
+            and row["reviewer_profile"] == review.reviewer_profile_hash
+            and row["status"] == "missed"
+            for row in score(attempt.records.terminal())["reviewer_models"]
+        )
+        fallback = review.arm == "full" and (
+            attempt.records.reviewer_calibration_missed(review) or missed_bar
+        )
+        attempt.emit("review_mode", {"mode": "solo_fallback" if fallback else review.arm})
         state = LoopState()
         round_no = 0
         while True:
@@ -298,9 +317,11 @@ class ReviewLoop:
                 attempt.emit("review_stop", {"round": round_no, "reason": "stuck", "checks": stuck})
                 return "failed", "stuck"
             state.note = None
-            if review.arm == "full":
+            if review.arm == "full" and not fallback:
                 state.note, status = self.review(attempt, state, round_no, summary, trusted)
                 line += "; reviewer: " + (state.note["next_step"] if state.note else f"no note ({status})")
+            elif fallback:
+                line += "; reviewer: skipped (recorded bar missed)"
             state.log.append(line)
 
     def build(self, attempt, state, round_no):
@@ -456,9 +477,8 @@ class Calibration:
     """Reviewer calibration against P3's six deliberately broken fixtures.
 
     Each case carries the page files, the checker's own result and its
-    screenshots, observed beforehand by the independent checker. The reviewer
-    gets exactly the pack it would get in an attempt. A case is caught when the
-    reviewer's CHECK names the fixture's expected finding. The run is unscored
+    screenshots, observed beforehand by the independent checker. The grader
+    keeps the fixture rubric private and scores the reviewer's diagnosis. The run is unscored
     rung 0 work; at least five of six caught is a pass.
     """
 
@@ -477,18 +497,18 @@ class Calibration:
             pack = reviewer_pack(
                 brief=attempt.spec.brief,
                 files=case["files"],
-                checks=case["checks"],
-                findings=case["findings"],
+                checks={"fixture": False},
+                findings=[],
                 screenshots=images,
                 round_no=n,
             )
             note, status = ask_reviewer(attempt, pack, images, seen)
-            expected = CALIBRATION_FIXTURES[case["name"]]
-            caught = bool(note and matches(note["check"], expected))
+            cues = CALIBRATION_RUBRIC[case["name"]]
+            diagnosis = note["diagnosis"].lower() if note else ""
+            caught = any(cue in diagnosis for cue in cues)
             results.append(
                 {
                     "fixture": case["name"],
-                    "expected": expected,
                     "status": status,
                     "note": note,
                     "caught": caught,

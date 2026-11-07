@@ -129,7 +129,8 @@ nights and each part of the scoring bar. The calibration adapter is tested with 
 stand-in for the browser checker. No real browser calibration, model reviewer or
 night run has been performed. Those belong to later approved phases.
 
-The existing ladder rules still apply to full-process arms: three scored failures
-pause a rung, and a night retry after a failure needs new previous-error
-feedback. Running ten or more attempts per arm and rung therefore depends on how
-those rules are applied to the comparison, which is not decided here.
+Comparison attempts at a rung do not count toward the three-failure pause until
+each reviewer model's full arm and its matching solo arm have at least ten
+attempts. After that sample is complete, the pause applies to scored failures.
+The night retry rule is unchanged: a failed night attempt needs new
+previous-error feedback before retry.

@@ -108,6 +108,8 @@ def review_rig(tmp_path):
             reviewer_requests=20 if reviewed else 0,
             reviewer_profile_hash="reviewer-instructions-v1" if reviewed else None,
             reviewer_models=reviewer_models if reviewed else (),
+            comparison_reviewer_profile_hash="reviewer-instructions-v1" if arm == "solo" else None,
+            comparison_reviewer_models=reviewer_models if arm == "solo" else (),
         )
         if review_changes:
             config = replace(config, **review_changes)
@@ -480,11 +482,24 @@ def cases(*, missing=()):
 
 
 def picks(wrong):
+    diagnoses = (
+        "The canvas is blank because the background is dark.",
+        "The page ignores the mouse interaction.",
+        "A script error stops the page from rendering.",
+        "An external network request violates the local page boundary.",
+        "The page cannot load because its stylesheet request hangs.",
+        "The response was cut off before the page finished loading.",
+    )
+    calls = 0
+    wrong_indices = {"C2.timeout": 4, "C4.cut_off": 5}
+
     def reviewer(prompt, images):
-        finding = next(line for line in prompt.splitlines() if line.startswith("findings:")).split(": ")[1]
-        if finding in wrong:
-            finding = "C5.blank_canvas" if finding != "C5.blank_canvas" else "C6.no_mouse_response"
-        return COACH + f"CHECK: {finding}"
+        nonlocal calls
+        diagnosis = diagnoses[calls]
+        if calls in {wrong_indices[value] for value in wrong}:
+            diagnosis = "The page ignores the mouse interaction."
+        calls += 1
+        return f"DIAGNOSIS: {diagnosis}\nNEXT STEP: Check the page behavior.\nCHECK: failed check"
 
     return reviewer
 
@@ -511,11 +526,29 @@ def test_calibration__one_answer_for_everything__fails(review_rig):
     """Catches: a reviewer that names the same defect for every fixture."""
 
     def lazy(prompt, images):
-        return COACH + "CHECK: C5.blank_canvas"
+        return "DIAGNOSIS: The page ignores the mouse.\nNEXT STEP: Check the interaction.\nCHECK: failed check"
 
     record = review_rig(arm="calibration", reviewer=lazy, actions=Calibration(cases()))
     assert record["review"]["calibration"]["caught"] == 1
     assert record["outcome"]["status"] == "failed"
+
+
+def test_calibration__same_diagnosis_cannot_reach_five(review_rig):
+    same = lambda prompt, images: "DIAGNOSIS: The page ignores the mouse.\nNEXT STEP: Check the interaction.\nCHECK: failed check"
+    record = review_rig(arm="calibration", reviewer=same, actions=Calibration(cases()))
+    assert record["review"]["calibration"]["caught"] < 5
+    reviewer_packs = prompts(record, "reviewer")
+    assert all("C5.blank_canvas" not in pack and "C2.timeout" not in pack for pack in reviewer_packs)
+
+
+def test_missed_calibration__full_attempt_uses_solo_fallback(review_rig):
+    missed = review_rig(
+        arm="calibration", attempt_id="missed-calibration", reviewer=lambda p, i: "DIAGNOSIS: The page ignores the mouse.\nNEXT STEP: Check the interaction.\nCHECK: failed check", actions=Calibration(cases())
+    )
+    assert missed["review"]["calibration"]["passed"] is False
+    fallback = review_rig(attempt_id="fallback-after-miss")
+    assert fallback["review"]["mode"]["mode"] == "solo_fallback"
+    assert not prompts(fallback, "reviewer")
 
 
 def test_calibration__fixture_missing__setup_failure_no_request(review_rig):
@@ -608,7 +641,7 @@ def test_review_config__arm_bound_into_approval(review_rig):
         "a", "day", 1, "t", "b", "p", "h", REVIEWER, NOW, NOW + timedelta(hours=1), Limits(requests=80)
     )
     full = replace(base, review=Review("full", reviewer_profile_hash="r", reviewer_models=REVIEWER))
-    solo = replace(base, review=Review("solo", reviewer_requests=0))
+    solo = replace(base, review=Review("solo", reviewer_requests=0, comparison_reviewer_profile_hash="r", comparison_reviewer_models=REVIEWER))
     assert len({base.binding(), full.binding(), solo.binding()}) == 3
 
 
@@ -621,6 +654,7 @@ def test_night__three_arms_one_night__fourth_refused(review_rig):
             mode="night",
             attempt_id=f"night-{n}",
             reviewer_models=models or REVIEWER,
+            review_changes={"comparison_reviewer_profile_hash": "reviewer-instructions-v1", "comparison_reviewer_models": REVIEWER} if arm == "solo" else {},
             spec_changes={"effective_settings": (("seed", str(n)),)},
         )
         expected = "code_checks_passed" if arm == "full" else "stuck"
@@ -659,19 +693,21 @@ def test_eval_export__arms_and_reviewers_kept_apart(review_rig):
     assert eval_row(full)["harness_version"] == "p4r-review-loop-v1"
 
 
-def record_for(n, arm, *, status="passed", reviewer=REVIEWER, rounds=(), builder=REVIEWER, rung=1):
+def record_for(n, arm, *, status="passed", reviewer=REVIEWER, rounds=(), builder=REVIEWER, rung=1, task="task-1"):
     """A minimal closed record with only the fields scoring reads."""
     reviewed = arm != "solo"
     return {
         "identity": {"attempt_id": f"{arm}-{reviewer[0][0] if reviewed else 'solo'}-{n}", "rung": rung},
         "model_and_profile": {"models": builder, "configuration_hash": "config-1"},
         "checker": {"version": "p3-deterministic-v1"},
-        "brief_and_inputs": {"skill_hashes": ["skills-v1"]},
+        "brief_and_inputs": {"skill_hashes": ["skills-v1"], "brief_hash": task},
         "outcome": {"status": status, "kind": "x"},
         "review": {
             "arm": arm,
             "reviewer_models": reviewer if reviewed else (),
             "reviewer_profile_hash": "reviewer-instructions-v1" if reviewed else None,
+            "comparison_reviewer_models": reviewer if arm == "solo" else (),
+            "comparison_reviewer_profile_hash": "reviewer-instructions-v1" if arm == "solo" else None,
             "rounds": list(rounds),
             "calibration": None,
         },
@@ -739,8 +775,8 @@ def test_scoring__fifteen_point_uplift__boundary(full_passed, status):
 def test_scoring__each_reviewer_model_and_arm__kept_apart():
     """Catches: one reviewer's wins or the solo baseline pooled into another cohort."""
     records = [calibrated(REVIEWER), calibrated(DFLASH2, passed=False)]
-    records += arm("full", 9) + arm("full", 9, reviewer=DFLASH2) + arm("solo", 5)
-    records += arm("solo", 0, builder=DFLASH2)  # Different builder: never this baseline.
+    records += arm("full", 9) + arm("full", 9, reviewer=DFLASH2, builder=DFLASH2) + arm("solo", 5)
+    records += arm("solo", 0, builder=DFLASH2, reviewer=DFLASH2)  # Different builder: never this baseline.
     result = score(records)
     arms = sorted((c["arm"], c["reviewer_models"], c["builder_models"]) for c in result["cohorts"])
     assert len(arms) == 4 and all(c["attempts"] == 10 for c in result["cohorts"])
@@ -748,6 +784,14 @@ def test_scoring__each_reviewer_model_and_arm__kept_apart():
     other = bar_for(result, DFLASH2)
     assert other["checks"]["calibration"] is False and other["status"] == "missed"
     assert bar_for(result, REVIEWER)["solo"] == {"decided": 10, "pass_rate": 0.5}
+
+
+def test_scoring__solo_results_for_other_task_do_not_pair():
+    full = arm("full", 10)
+    solo = [record_for(n, "solo", status="passed", reviewer=(), task="different-task") for n in range(10)]
+    result = score([calibrated(REVIEWER)] + full + solo)
+    assert bar_for(result, REVIEWER)["checks"]["uplift"] is None
+    assert bar_for(result, REVIEWER)["status"] == "insufficient_data"
 
 
 def test_scoring__no_calibration__insufficient_not_met():

@@ -29,15 +29,17 @@ def cohort_key(record):
         "arm": review.get("arm", "fixed"),
         "builder_models": _models(record["model_and_profile"]["models"]),
         "builder_profile": record["model_and_profile"]["configuration_hash"],
-        "reviewer_models": _models(review.get("reviewer_models")),
-        "reviewer_profile": review.get("reviewer_profile_hash"),
+        "reviewer_models": _models(review.get("reviewer_models") or review.get("comparison_reviewer_models")),
+        "reviewer_profile": review.get("reviewer_profile_hash") or review.get("comparison_reviewer_profile_hash"),
+        "review_mode": review.get("mode", {}).get("mode", "unrecorded"),
+        "task_identity": record["brief_and_inputs"].get("brief_hash"),
         "checker": record["checker"].get("version"),
         "skills": digest(record["brief_and_inputs"].get("skill_hashes", [])),
     }
 
 
 def _baseline_key(key):
-    return {k: key[k] for k in ("rung", "builder_models", "builder_profile", "checker", "skills")}
+    return {k: key[k] for k in ("rung", "builder_models", "builder_profile", "checker", "skills", "task_identity", "reviewer_models", "reviewer_profile")}
 
 
 def _cohort(key, records):
@@ -92,7 +94,7 @@ def score(records):
     cohorts = [_cohort(key, items) for key, items in groups.values()]
     calibrations = _calibrations(terminal)
     bar = []
-    for full in (c for c in cohorts if c["arm"] == "full"):
+    for full in (c for c in cohorts if c["arm"] == "full" and c["review_mode"] != "solo_fallback"):
         solo = next(
             (c for c in cohorts if c["arm"] == "solo" and _baseline_key(c) == _baseline_key(full)),
             None,

@@ -22,6 +22,7 @@ def encode(value):
 
 
 NIGHT_ATTEMPTS = 3  # D12, 2026-11-05: "Approve, several nightly".
+COMPARISON_REVIEWER_TAGS = {"qwen3.6:35b", "qwen3.8:27b-dflash2-nvfp4-64k"}
 
 
 def inputs_key(spec):
@@ -52,6 +53,8 @@ def review_start(spec):
         "arm": review.arm,
         "reviewer_profile_hash": review.reviewer_profile_hash,
         "reviewer_models": review.reviewer_models,
+        "comparison_reviewer_profile_hash": review.comparison_reviewer_profile_hash,
+        "comparison_reviewer_models": review.comparison_reviewer_models,
         "allowances": {
             "builder": {"limit": review.builder_requests, "used": 0},
             "reviewer": {"limit": review.reviewer_requests, "used": 0},
@@ -204,6 +207,29 @@ class Records:
             if spec.mode == "night":
                 self._reserve_night(db, spec, now)
             failures = 0
+            comparison_counts = {}
+            for (value,) in db.execute("SELECT terminal FROM attempts WHERE terminal IS NOT NULL"):
+                record = json.loads(value)
+                data = record.get("review") or {}
+                if record["identity"]["rung"] != spec.rung:
+                    continue
+                arm = data.get("arm")
+                if arm == "full" and data.get("mode", {}).get("mode") == "full":
+                    key = ("full", tuple(tuple(m) for m in data.get("reviewer_models", ())))
+                elif arm == "solo":
+                    key = ("solo", tuple(tuple(m) for m in data.get("comparison_reviewer_models", ())))
+                else:
+                    continue
+                comparison_counts[key] = comparison_counts.get(key, 0) + 1
+            reviewers = {
+                key[1] for key in comparison_counts
+                if key[0] == "full" and {model[0] for model in key[1]} & COMPARISON_REVIEWER_TAGS
+            }
+            comparison_complete = {model[0] for key in reviewers for model in key} == COMPARISON_REVIEWER_TAGS and all(
+                comparison_counts.get(("full", reviewer), 0) >= 10
+                and comparison_counts.get(("solo", reviewer), 0) >= 10
+                for reviewer in reviewers
+            )
             failed_retries = []
             for (value,) in db.execute("SELECT terminal FROM attempts WHERE terminal IS NOT NULL"):
                 record = json.loads(value)
@@ -211,7 +237,15 @@ class Records:
                     record["log"]
                 ):
                     raise Stop("upstream_release_unproven", "setup_failure")
-                if record["identity"]["rung"] == spec.rung and record["outcome"]["counts_as_failure"]:
+                review_data = record.get("review") or {}
+                comparison_arm = review_data.get("arm") == "solo" or (
+                    review_data.get("arm") == "full" and review_data.get("mode", {}).get("mode") == "full"
+                )
+                if (
+                    record["identity"]["rung"] == spec.rung
+                    and record["outcome"]["counts_as_failure"]
+                    and (not comparison_arm or comparison_complete)
+                ):
                     failures += 1
                 if (
                     spec.mode == "night"
@@ -224,7 +258,8 @@ class Records:
                 previous_errors = previous["brief_and_inputs"].get("previous_errors", [])
                 if not spec.previous_errors or list(spec.previous_errors) == previous_errors:
                     raise Stop("retry_correction_required", "setup_failure")
-            if spec.rung > 0 and failures >= 3:
+            requested_comparison = spec.review is not None and spec.review.arm in ("full", "solo")
+            if spec.rung > 0 and failures >= 3 and (comparison_complete or not requested_comparison):
                 raise Stop("rung_paused", "setup_failure")
             if spec.mode == "day":
                 keys = ["approval:" + spec.approval.reference]
@@ -389,6 +424,8 @@ class Records:
                 record["review"]["rounds"][-1]["reviewer"] = data
             elif kind == "review_calibration" and record.get("review"):
                 record["review"]["calibration"] = data
+            elif kind == "review_mode" and record.get("review"):
+                record["review"]["mode"] = data
             elif kind == "review_stop" and record.get("review"):
                 record["review"]["stop"] = data
             elif kind == "checker":
@@ -472,6 +509,18 @@ class Records:
             ):
                 latest = data
         return bool(latest and latest["passed"])
+
+    def reviewer_calibration_missed(self, review):
+        latest = None
+        for record in self.terminal():
+            data = (record.get("review") or {}).get("calibration")
+            if (
+                data
+                and data["reviewer_profile_hash"] == review.reviewer_profile_hash
+                and [list(m) for m in data["reviewer_models"]] == [list(m) for m in review.reviewer_models]
+            ):
+                latest = data
+        return bool(latest is not None and not latest["passed"])
 
     def correct(self, attempt_id, correction):
         self.read(attempt_id)

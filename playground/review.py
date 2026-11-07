@@ -57,6 +57,18 @@ CALIBRATION_CONTRARY = {
     "rung0-timeout": ("loads without delay", "loads normally", "does not time out"),
     "rung0-truncated-output": ("reply is complete", "response is complete", "output is complete"),
 }
+CALIBRATION_NEGATION = re.compile(
+    r"\b(?:no(?:\s+\w+){0,2}|not|never|without|"
+    r"(?:is|are|was|were|does|do|did|has|have|had)\s+not|"
+    r"(?:isn't|aren't|wasn't|weren't|doesn't|don't|didn't|hasn't|haven't|hadn't|cannot|can't))"
+    r"(?:\s+\w+){0,2}\s*$"
+)
+CALIBRATION_NEGATED_PREDICATE = re.compile(
+    r"\b(?:(?:is|are|was|were)\s+(?:not|absent|missing)|"
+    r"(?:does|do|did)\s+not|(?:doesn't|don't|didn't)|"
+    r"has\s+no|have\s+no)\s+(?:\w+\s+){0,3}"
+    r"(?:occur|happen|exist|appear|present|load|hang|stop|cut|respond|visible|there)\b"
+)
 
 BUILDER_INSTRUCTIONS = """You are the builder in a local Playground attempt. You write every line of the page.
 Work in small steps. Keep the page split into separate files: index.html, style.css and scripts.
@@ -237,10 +249,25 @@ def reviewer_pack(*, brief, files, checks, findings, screenshots, round_no):
 
 def calibration_matches(diagnosis):
     value = diagnosis.lower()
+
+    def affirmed(term):
+        for match in re.finditer(re.escape(term), value):
+            start = max(value.rfind(mark, 0, match.start()) for mark in ".!?;") + 1
+            before = value[start:match.start()]
+            before = re.split(r"\b(?:but|however|although|yet)\b", before)[-1]
+            end = next(
+                (pos for pos in (value.find(mark, match.end()) for mark in ".!?;") if pos >= 0),
+                len(value),
+            )
+            after = re.split(r"\b(?:but|however|although|yet)\b", value[match.end():end])[0]
+            if not CALIBRATION_NEGATION.search(before) and not CALIBRATION_NEGATED_PREDICATE.search(after):
+                return True
+        return False
+
     return {
         name
         for name, required in CALIBRATION_RUBRIC.items()
-        if any(term in value for term in required)
+        if any(affirmed(term) for term in required)
         and not any(term in value for term in CALIBRATION_CONTRARY[name])
     }
 

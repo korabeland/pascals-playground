@@ -708,6 +708,29 @@ def test_calibration__six_fixture_diagnoses_score_six(review_rig):
     assert record["review"]["calibration"]["caught"] == 6
 
 
+def test_calibration__denied_console_defect_does_not_count(review_rig):
+    diagnoses = iter((
+        "The canvas is blank.",
+        "The canvas is blank.",
+        "The page has no console errors.",
+        "An external request is made.",
+        "The stylesheet request hangs.",
+        "The response was cut off.",
+    ))
+    record = review_rig(
+        arm="calibration",
+        reviewer=lambda p, i: f"DIAGNOSIS: {next(diagnoses)}\nNEXT STEP: Fix that defect.",
+        actions=Calibration(cases()),
+    )
+    console_case = next(
+        case for case in record["review"]["calibration"]["cases"]
+        if case["fixture"] == "rung0-console-error"
+    )
+    assert console_case["caught"] is False
+    assert record["review"]["calibration"]["caught"] == 4
+    assert record["review"]["calibration"]["passed"] is False
+
+
 def test_fallback__missed_bar_in_other_cohort_does_not_apply(review_rig, monkeypatch):
     from playground import scoring
 

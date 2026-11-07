@@ -24,6 +24,20 @@ def finish(tools, action):
     pytest.fail("bounded file tool did not return")
 
 
+def test_checker_details__incomplete_execution_retains_diagnostic():
+    checker = object.__new__(BrowserChecker)
+    checker.last_result = {
+        "status": "failed",
+        "checks": {"C5.visible": {"passed": True}},
+        "diagnostic": "candidate state unavailable",
+    }
+
+    assert checker.details() == {
+        "C5.visible": {"passed": True},
+        "checker.execution_complete": "candidate state unavailable",
+    }
+
+
 def test_shelf__approved_bytes__only_eight_compact_instructions_and_pinned_three():
     shelf = Shelf()
     assert len(shelf.hashes()) == 8

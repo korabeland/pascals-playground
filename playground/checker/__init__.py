@@ -399,7 +399,13 @@ class BrowserChecker:
 
     def details(self):
         """Measured evidence per check from the last round, for the P4R stuck rule."""
-        return dict((self.last_result or {}).get("checks", {}))
+        result = self.last_result or {}
+        details = dict(result.get("checks", {}))
+        if result.get("status") != "passed" and not any(
+            not check.get("passed") for check in details.values()
+        ):
+            details["checker.execution_complete"] = result.get("diagnostic")
+        return details
 
     def bind_emit(self, emit):
         self.emit = emit

@@ -462,6 +462,38 @@ def test_incomplete_checker__explicit_failure_reaches_roles_and_stuck_rule(revie
     assert "failed checker.execution_complete" in prompts(record, "builder")[1]
 
 
+def test_incomplete_checker__changing_diagnostics_count_as_progress(review_rig):
+    class ChangingDiagnosticChecker(FakeFileChecker):
+        def __init__(self, tools, rules):
+            super().__init__(tools, rules)
+            self.round = 0
+
+        def check(self):
+            self.round += 1
+            result = super().check()
+            result["checker_complete"] = self.round == 4
+            return result
+
+        def details(self):
+            details = super().details()
+            if self.round < 4:
+                details["checker.execution_complete"] = f"candidate state error {self.round}"
+            return details
+
+    record = review_rig(
+        builder=lambda prompt, images: write(dict(PAGE, **{"scene.js": "draw() pointer"})),
+        checker=lambda tools: ChangingDiagnosticChecker(tools, RULES),
+    )
+
+    assert record["outcome"]["status"] == "passed"
+    assert [row["failed"] for row in record["review"]["rounds"][:3]] == [
+        ["checker.execution_complete"],
+        ["checker.execution_complete"],
+        ["checker.execution_complete"],
+    ]
+    assert all(not row["stuck_checks"] for row in record["review"]["rounds"][:3])
+
+
 def test_stuck__changing_browser_errors_count_as_progress(review_rig):
     class ErrorChecker:
         version = "p4r-changing-errors"

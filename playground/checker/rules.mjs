@@ -1,6 +1,6 @@
 // This function is checker-owned. It is evaluated against the page's documented
 // clock/input/state interface, never supplied by the builder.
-export function measure({rule, rung, wakeLimit, startingBoatIds}) {
+export function measure({rule, rung, wakeLimit, startingBoatIds, startingBoundary}) {
   const fail = text => { throw Error(text); };
   const ok = (value, text=rule) => { if(!value) fail(text); };
   const api=window.playgroundTest;let checking=false;
@@ -18,7 +18,10 @@ export function measure({rule, rung, wakeLimit, startingBoatIds}) {
   const boatIds=s=>rung===3?['player','rival']:['player',...Object.keys(s.boats||{}).filter(id=>id!=='player')];
   const validBoundary=b=>b&&Array.isArray(b.min)&&b.min.length===2&&Array.isArray(b.max)&&b.max.length===2
     &&[...b.min,...b.max].every(v=>typeof v==='number'&&Number.isFinite(v));
-  const checkBoundary=s=>ok(validBoundary(s?.boundary),'R2e.boundary_state');
+  const checkBoundary=s=>{
+    ok(validBoundary(s?.boundary),'R2e.boundary_state');
+    if(rung===2)ok(equal({min:s.boundary.min,max:s.boundary.max},startingBoundary),'R2e.boundary_drift');
+  };
   const painted=e=>{
     for(let n=e;n;n=n.parentElement){const s=getComputedStyle(n);if(s.display==='none'||s.visibility!=='visible'||+s.opacity===0)return false;}
     return true;

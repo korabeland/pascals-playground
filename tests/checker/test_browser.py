@@ -229,6 +229,21 @@ def test_browser__crosswind_checks__ignore_default_heading(factory):
     assert checker.last_result["status"] == "passed"
 
 
+@pytest.mark.parametrize("axis", ["X", "Z"])
+def test_browser__composed_rotation__alternate_axes_pass(factory, axis):
+    case = {
+        "change": {
+            "file": "scene.js",
+            "from": "root.style.transform=`rotateY(${rotation}rad)`;",
+            "to": f"root.style.transform=`rotate{axis}(${{rotation}}rad)`;",
+        }
+    }
+    checker = factory(1, case)
+    assert checker.setup(), checker.last_result
+    assert all(checker.check().values()), checker.last_result
+    assert checker.last_result["status"] == "passed"
+
+
 @pytest.mark.parametrize("path", CASES, ids=lambda p: p.parent.name)
 def test_browser__one_defect_fixture__exact_expected_finding(factory, path):
     case = json.loads(path.read_text())

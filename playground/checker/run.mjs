@@ -152,6 +152,7 @@ try {
     check('C7.interface',await page.evaluate(()=>['reset','advance','render'].every(n=>typeof window.playgroundTest?.[n]==='function')),'C7.clock_interface');
     const initialState=await page.evaluate(()=>{window.playgroundTest.reset({seed:42});return window.playgroundState();});
     const startingBoatIds=Object.keys(initialState.boats||{}).sort();
+    const startingBoundary={min:initialState.boundary?.min,max:initialState.boundary?.max};
     const wakeLimit=input.rung>=2?initialState.wake?.fixedLimit:undefined;
     const validBoundary=b=>b&&Array.isArray(b.min)&&b.min.length===2&&Array.isArray(b.max)&&b.max.length===2
       &&[...b.min,...b.max].every(v=>typeof v==='number'&&Number.isFinite(v));
@@ -162,6 +163,10 @@ try {
       checkState(s);
       if(input.rung>=2){
         check('R2a.boat_set',equal(Object.keys(s.boats||{}).sort(),Object.keys(initialState.boats||{}).sort()),'R2a.boat_set_changed');
+        if(input.rung===2){
+          check('R2e.boundary_state',validBoundary(s.boundary),'R2e.boundary_state');
+          check('R2e.boundary_drift',equal({min:s.boundary.min,max:s.boundary.max},startingBoundary),'R2e.boundary_drift');
+        }
         check('R2d.wake_state',Number.isFinite(s.wake?.length)&&s.wake.length>=0&&Number.isFinite(s.wake?.fixedLimit)&&s.wake.fixedLimit>=0,'R2d.wake_state');
         check('R2d.wake_limit',s.wake.fixedLimit===wakeLimit,'R2d.wake_limit_changed');
       }
@@ -175,13 +180,15 @@ try {
       const state=await page.evaluate(()=>{window.playgroundTest.advance(1,true);return window.playgroundState();});
       checkWake(state);
       const rendered=input.rung===1?await page.evaluate(()=>{
-        const glyphs=[...document.querySelectorAll('[data-glyph]')];let root=glyphs[0];
-        while(root&&!glyphs.every(glyph=>root.contains(glyph)))root=root.parentElement;
-        if(!root)return {angle:NaN,glyphs:[]};
-        const ancestors=[];for(let element=root;element;element=element.parentElement)ancestors.unshift(element);
-        let matrix=new DOMMatrixReadOnly();
-        for(const element of ancestors){const transform=getComputedStyle(element).transform;if(transform!=='none')matrix=matrix.multiply(new DOMMatrixReadOnly(transform));}
-        return {angle:Math.atan2(-matrix.m13,matrix.m11),glyphs:glyphs.map(glyph=>{const rect=glyph.getBoundingClientRect();return [rect.left,rect.top,rect.right,rect.bottom];})};
+        const glyphs=[...document.querySelectorAll('[data-glyph]')];
+        const orientations=glyphs.map(glyph=>{
+          const ancestors=[];for(let element=glyph;element;element=element.parentElement)ancestors.unshift(element);
+          let matrix=new DOMMatrixReadOnly();
+          for(const element of ancestors){const transform=getComputedStyle(element).transform;if(transform!=='none')matrix=matrix.multiply(new DOMMatrixReadOnly(transform));}
+          return [[matrix.m11,matrix.m12,matrix.m13],[matrix.m21,matrix.m22,matrix.m23],[matrix.m31,matrix.m32,matrix.m33]]
+            .flatMap(axis=>{const length=Math.hypot(...axis);return axis.map(value=>value/length);});
+        });
+        return {orientations,glyphs:glyphs.map(glyph=>{const rect=glyph.getBoundingClientRect();return [rect.left,rect.top,rect.right,rect.bottom];})};
       }):undefined;
       return {state,png:await page.screenshot({timeout:10000}),rendered};
     };
@@ -189,8 +196,15 @@ try {
     await capture('pointer');
     if(input.rung===1){
       check('R1d.rendered_glyphs',!equal(control.rendered.glyphs,active.rendered.glyphs),'R1d.rendered_glyphs');
-      const renderedDelta=Math.atan2(Math.sin(active.rendered.angle-control.rendered.angle),Math.cos(active.rendered.angle-control.rendered.angle));
-      check('R1d.rotation',!equal(control.state.rotation,active.state.rotation)&&Number.isFinite(renderedDelta)&&Math.abs(renderedDelta)>1e-4,'R1d.rotation');
+      const renderedAngles=control.rendered.orientations.map((before,i)=>{
+        const after=active.rendered.orientations[i];
+        if(!after||![...before,...after].every(Number.isFinite))return NaN;
+        const trace=before.reduce((sum,value,j)=>sum+value*after[j],0);
+        return Math.acos(Math.max(-1,Math.min(1,(trace-1)/2)));
+      });
+      check('R1d.rotation',!equal(control.state.rotation,active.state.rotation)
+        &&control.rendered.orientations.length===active.rendered.orientations.length
+        &&renderedAngles.every(Number.isFinite)&&renderedAngles.some(angle=>angle>1e-4),'R1d.rotation');
     }
     if(input.rung>=2) {
       const pointerWind=async x=>{
@@ -232,7 +246,7 @@ try {
           await paintStyle.evaluate(e=>e.remove());
         }
       }
-      const m=await page.evaluate(measure,{rule,rung:input.rung,wakeLimit,startingBoatIds});
+      const m=await page.evaluate(measure,{rule,rung:input.rung,wakeLimit,startingBoatIds,startingBoundary});
       check(rule,m.passed,m.finding||rule,m);
       write();return m;
     };

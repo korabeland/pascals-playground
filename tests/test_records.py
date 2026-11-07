@@ -6,7 +6,7 @@ from datetime import timedelta
 
 import pytest
 
-from playground.contracts import Approval, Limits, Spec, digest
+from playground.contracts import Approval, Limits, Review, Spec, digest
 from playground.records import Records
 from playground.gates import Stop, night_key
 
@@ -26,6 +26,30 @@ def spec(now, name="abandoned"):
         Limits(),
         admission_reference="fake-night",
     )
+
+
+def comparison_spec(now, name, arm, reviewer):
+    profile = "reviewer-profile"
+    review = (
+        Review("full", reviewer_requests=20, reviewer_profile_hash=profile, reviewer_models=reviewer)
+        if arm == "full"
+        else Review(
+            "solo",
+            builder_requests=60,
+            reviewer_requests=0,
+            comparison_reviewer_profile_hash=profile,
+            comparison_reviewer_models=reviewer,
+        )
+    )
+    value = replace(spec(now, name), mode="day", review=review, approval=Approval("approval-" + name, now, "captain", "binding"))
+    return value
+
+
+def add_comparison_record(store, value, now, status):
+    store.start(value, now)
+    store.event(value.attempt_id, "checker", {"version": "comparison-checker"})
+    store.event(value.attempt_id, "review_mode", {"mode": value.review.arm})
+    store.finish(value.attempt_id, now, status, "synthetic_result")
 
 
 def leave_incomplete(store, now):
@@ -193,6 +217,56 @@ def test_night_slots__legacy_reservation_counts_toward_limit(rig):
         else:
             rig.store.reserve(attempt, rig.now)
             rig.store.finish(attempt.attempt_id, rig.now, "passed", "code_checks_passed")
+
+
+def test_comparison_sample__captain_aborts_do_not_complete_sample(rig, monkeypatch):
+    reviewers = (
+        (("qwen3.6:35b", "digest-35b"),),
+        (("qwen3.8:27b-dflash2-nvfp4-64k", "digest-dflash2"),),
+    )
+    attempt_no = 0
+    for arm, reviewer, statuses in (
+        ("full", reviewers[0], ("failed",) * 3 + ("operational_abort",) * 7),
+        ("full", reviewers[1], ("passed",) * 10),
+        ("solo", reviewers[0], ("passed",) * 10),
+        ("solo", reviewers[1], ("passed",) * 10),
+    ):
+        for status in statuses:
+            attempt_no += 1
+            value = comparison_spec(rig.now, f"sample-{attempt_no}", arm, reviewer)
+            add_comparison_record(rig.store, value, rig.now, status)
+
+    current = comparison_spec(rig.now, "sample-current", "full", reviewers[0])
+    rig.store.start(current, rig.now)
+    monkeypatch.setattr(rig.store, "review_mode", lambda *args: "full")
+    assert rig.store.reserve(current, rig.now, "comparison-checker") == "full"
+
+
+@pytest.mark.parametrize(
+    "change",
+    [{"profile_hash": "new-builder-profile"}, {"skill_hashes": (("skill", "new-digest"),)}],
+)
+def test_comparison_sample__old_cohort_does_not_pause_new_cohort(rig, monkeypatch, change):
+    reviewers = (
+        (("qwen3.6:35b", "digest-35b"),),
+        (("qwen3.8:27b-dflash2-nvfp4-64k", "digest-dflash2"),),
+    )
+    attempt_no = 0
+    for arm, reviewer, statuses in (
+        ("full", reviewers[0], ("failed",) * 3 + ("passed",) * 7),
+        ("full", reviewers[1], ("passed",) * 10),
+        ("solo", reviewers[0], ("passed",) * 10),
+        ("solo", reviewers[1], ("passed",) * 10),
+    ):
+        for status in statuses:
+            attempt_no += 1
+            value = comparison_spec(rig.now, f"old-cohort-{attempt_no}", arm, reviewer)
+            add_comparison_record(rig.store, value, rig.now, status)
+
+    current = replace(comparison_spec(rig.now, "new-cohort", "full", reviewers[0]), **change)
+    rig.store.start(current, rig.now)
+    monkeypatch.setattr(rig.store, "review_mode", lambda *args: "full")
+    assert rig.store.reserve(current, rig.now, "comparison-checker") == "full"
 
 
 def test_legacy_request_fingerprint__same_night_repeat__refused(rig):

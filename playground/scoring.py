@@ -23,21 +23,71 @@ def _models(value):
     return tuple(tuple(m) for m in value or ())
 
 
-def cohort_key(record):
-    review = record.get("review") or {}
+def _cohort_key(*, rung, arm, builder_models, builder_profile, reviewer_models, reviewer_profile,
+                review_mode, task_identity, checker, skills):
     return {
-        "rung": record["identity"]["rung"],
-        "arm": review.get("arm", "fixed"),
-        "builder_models": _models(record["model_and_profile"]["models"]),
-        "builder_profile": record["model_and_profile"]["configuration_hash"],
-        "reviewer_models": _models(review.get("reviewer_models") or review.get("comparison_reviewer_models")),
-        "reviewer_profile": review.get("reviewer_profile_hash") or review.get("comparison_reviewer_profile_hash"),
-        "review_mode": review.get("mode", {}).get("mode", "unrecorded"),
-        "task_identity": record["brief_and_inputs"].get("brief_hash"),
-        "checker": record["checker"].get("version"),
-        "skills": digest(record["brief_and_inputs"].get("skill_hashes", [])),
+        "rung": rung,
+        "arm": arm,
+        "builder_models": _models(builder_models),
+        "builder_profile": builder_profile,
+        "reviewer_models": _models(reviewer_models),
+        "reviewer_profile": reviewer_profile,
+        "review_mode": review_mode,
+        "task_identity": task_identity,
+        "checker": checker,
+        "skills": skills,
         "tools": TOOL_SET,
     }
+
+
+def cohort_key(record):
+    review = record.get("review") or {}
+    return _cohort_key(
+        rung=record["identity"]["rung"],
+        arm=review.get("arm", "fixed"),
+        builder_models=record["model_and_profile"]["models"],
+        builder_profile=record["model_and_profile"]["configuration_hash"],
+        reviewer_models=review.get("reviewer_models") or review.get("comparison_reviewer_models"),
+        reviewer_profile=review.get("reviewer_profile_hash") or review.get("comparison_reviewer_profile_hash"),
+        review_mode=review.get("mode", {}).get("mode", "unrecorded"),
+        task_identity=record["brief_and_inputs"].get("brief_hash"),
+        checker=record["checker"].get("version"),
+        skills=digest(record["brief_and_inputs"].get("skill_hashes", [])),
+    )
+
+
+def cohort_key_for_spec(spec, checker, review_mode):
+    review = spec.review
+    if review is None:
+        reviewer_models, reviewer_profile = (), None
+        arm = "fixed"
+    elif review.arm == "solo":
+        reviewer_models = review.comparison_reviewer_models
+        reviewer_profile = review.comparison_reviewer_profile_hash
+        arm = "solo"
+    else:
+        reviewer_models = review.reviewer_models
+        reviewer_profile = review.reviewer_profile_hash
+        arm = review.arm
+    return _cohort_key(
+        rung=spec.rung,
+        arm=arm,
+        builder_models=spec.models,
+        builder_profile=spec.profile_hash,
+        reviewer_models=reviewer_models,
+        reviewer_profile=reviewer_profile,
+        review_mode=review_mode,
+        task_identity=digest(spec.brief),
+        checker=checker,
+        skills=digest(spec.skill_hashes),
+    )
+
+
+def comparison_sample_key(key):
+    return tuple(
+        (field, key[field])
+        for field in ("rung", "builder_models", "builder_profile", "task_identity", "checker", "skills", "tools")
+    )
 
 
 def _baseline_key(key):

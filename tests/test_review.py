@@ -659,6 +659,17 @@ def test_calibration__five_of_six_bar__boundary(review_rig, wrong, caught, kind)
     assert all(len(i) == 1 for i in images)
 
 
+def test_calibration__grade_reports_fixture_result_without_checker_claim(review_rig):
+    record = review_rig(arm="calibration", reviewer=picks(()), actions=Calibration(cases()))
+    grade = record["written_grade"]
+    assert "caught 6 of 6" in grade
+    assert "required 5" in grade
+    assert "Browser checks were not run" in grade
+    assert record["checker"]["verdict"] == "not_run"
+    assert summary(record)["grade"] == grade
+    assert eval_row(record)["notes"] == grade
+
+
 def test_calibration__one_answer_for_everything__fails(review_rig):
     """Catches: a reviewer that names the same defect for every fixture."""
 

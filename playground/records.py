@@ -15,6 +15,7 @@ from pathlib import Path
 from .contracts import Spec, digest
 from .gates import EASTERN, Stop, night_key
 from .reports import summary
+from .scoring import cohort_key, cohort_key_for_spec, comparison_sample_key
 
 
 def encode(value):
@@ -210,23 +211,26 @@ class Records:
             failures = 0
             actual_review_mode = self.review_mode(spec, terminal_records, checker_version)
             comparison_counts = {}
+            sample_base = comparison_sample_key(
+                cohort_key_for_spec(spec, checker_version, actual_review_mode)
+            )
             for record in terminal_records:
-                data = record.get("review") or {}
-                if record["identity"]["rung"] != spec.rung:
+                if record["outcome"]["status"] not in ("passed", "failed"):
                     continue
-                arm = data.get("arm")
-                if arm == "full" and data.get("mode", {}).get("mode") == "full":
-                    key = ("full", tuple(tuple(m) for m in data.get("reviewer_models", ())))
-                elif arm == "solo":
-                    key = ("solo", tuple(tuple(m) for m in data.get("comparison_reviewer_models", ())))
+                key = cohort_key(record)
+                if comparison_sample_key(key) != sample_base:
+                    continue
+                identity = (key["reviewer_models"], key["reviewer_profile"])
+                if key["arm"] == "full" and key["review_mode"] == "full":
+                    arm = "full"
+                elif key["arm"] == "solo" and key["review_mode"] == "solo":
+                    arm = "solo"
                 else:
                     continue
-                comparison_counts[key] = comparison_counts.get(key, 0) + 1
-            reviewers = {
-                key[1] for key in comparison_counts
-                if key[0] == "full" and {model[0] for model in key[1]} & COMPARISON_REVIEWER_TAGS
-            }
-            comparison_complete = {model[0] for key in reviewers for model in key} == COMPARISON_REVIEWER_TAGS and all(
+                comparison_counts[(arm, identity)] = comparison_counts.get((arm, identity), 0) + 1
+            reviewers = {identity for arm, identity in comparison_counts if arm == "full"}
+            reviewer_tags = {model[0] for models, _ in reviewers for model in models}
+            comparison_complete = reviewer_tags == COMPARISON_REVIEWER_TAGS and all(
                 comparison_counts.get(("full", reviewer), 0) >= 10
                 and comparison_counts.get(("solo", reviewer), 0) >= 10
                 for reviewer in reviewers
@@ -483,15 +487,22 @@ class Records:
             },
             "counts_as_failure": outcome == "failed" and record["identity"]["scored"],
         }
-        record["written_grade"] = f"{outcome}: {reason}. " + (
-            (
+        calibration = (record.get("review") or {}).get("calibration")
+        if calibration:
+            result = "passed" if calibration["passed"] else "missed"
+            record["written_grade"] = (
+                f"reviewer calibration {result}: caught {calibration['caught']} of {calibration['of']}; "
+                f"required {calibration['bar']}. Browser checks were not run."
+            )
+        elif outcome == "passed":
+            claim = (
                 "The deterministic browser checks passed; see the private checker round."
                 if record["checker"]["version"] == "p3-deterministic-v1"
                 else "The deterministic P1 service checks passed; no page was built or judged."
             )
-            if outcome == "passed"
-            else f"The run stopped at {reason}; inspect the recorded inputs and trace before retrying."
-        )
+            record["written_grade"] = f"{outcome}: {reason}. {claim}"
+        else:
+            record["written_grade"] = f"{outcome}: {reason}. The run stopped at {reason}; inspect the recorded inputs and trace before retrying."
         record["report"] = summary(record)
         with self.connect() as db:
             db.execute(

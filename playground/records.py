@@ -15,7 +15,7 @@ from pathlib import Path
 from .contracts import Spec, digest
 from .gates import EASTERN, Stop, night_key
 from .reports import summary
-from .scoring import cohort_key, cohort_key_for_spec, comparison_sample_key
+from .scoring import cohort_key, cohort_key_for_spec, comparison_sample_key, task_identity
 
 
 def encode(value):
@@ -192,6 +192,7 @@ class Records:
             "brief_and_inputs": {
                 "brief": spec.brief,
                 "brief_hash": digest(spec.brief),
+                "task_identity": task_identity(spec.brief, spec.parent_bundle_hash),
                 "parent_bundle_hash": spec.parent_bundle_hash,
                 "shelf_manifest": spec.shelf_manifest,
                 "skill_hashes": spec.skill_hashes,
@@ -227,23 +228,27 @@ class Records:
                 if record["outcome"]["status"] not in ("passed", "failed"):
                     continue
                 key = cohort_key(record)
-                if comparison_sample_key(key) != sample_base:
-                    continue
+                sample_key = comparison_sample_key(key)
                 identity = (key["reviewer_models"], key["reviewer_profile"])
-                if identity != reviewer_identity:
-                    continue
                 if key["arm"] == "full" and key["review_mode"] == "full":
                     arm = "full"
                 elif key["arm"] == "solo" and key["review_mode"] == "solo":
                     arm = "solo"
                 else:
                     continue
-                comparison_counts[(arm, identity)] = comparison_counts.get((arm, identity), 0) + 1
+                comparison_counts[(sample_key, identity, arm)] = comparison_counts.get(
+                    (sample_key, identity, arm), 0
+                ) + 1
             reviewer_tags = {model[0] for model in reviewer_identity[0]}
-            comparison_complete = reviewer_tags.issubset(COMPARISON_REVIEWER_TAGS) and (
-                comparison_counts.get(("full", reviewer_identity), 0) >= 10
-                and comparison_counts.get(("solo", reviewer_identity), 0) >= 10
-            )
+
+            def sample_complete(sample_key, identity):
+                return (
+                    {model[0] for model in identity[0]}.issubset(COMPARISON_REVIEWER_TAGS)
+                    and comparison_counts.get((sample_key, identity, "full"), 0) >= 10
+                    and comparison_counts.get((sample_key, identity, "solo"), 0) >= 10
+                )
+
+            comparison_complete = sample_complete(sample_base, reviewer_identity)
             failed_retries = []
             for record in terminal_records:
                 if record["outcome"]["kind"] == "upstream_release_unproven" and not self._has_release_receipt(
@@ -251,13 +256,20 @@ class Records:
                 ):
                     raise Stop("upstream_release_unproven", "setup_failure")
                 review_data = record.get("review") or {}
+                record_key = cohort_key(record)
                 comparison_arm = review_data.get("arm") == "solo" or (
                     review_data.get("arm") == "full" and review_data.get("mode", {}).get("mode") == "full"
                 )
                 if (
                     record["identity"]["rung"] == spec.rung
                     and record["outcome"]["counts_as_failure"]
-                    and (not comparison_arm or comparison_complete)
+                    and (
+                        not comparison_arm
+                        or sample_complete(
+                            comparison_sample_key(record_key),
+                            (record_key["reviewer_models"], record_key["reviewer_profile"]),
+                        )
+                    )
                 ):
                     failures += 1
                 if (
@@ -599,7 +611,7 @@ class Records:
             "reviewer_models": tuple(tuple(model) for model in review.reviewer_models),
             "reviewer_profile": review.reviewer_profile_hash,
             "review_mode": "full",
-            "task_identity": digest(spec.brief),
+            "task_identity": task_identity(spec.brief, spec.parent_bundle_hash),
             "checker": checker_version,
             "skills": digest(spec.skill_hashes),
             "tools": digest(["read", "write"]),

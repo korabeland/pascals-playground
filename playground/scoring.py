@@ -23,6 +23,10 @@ def _models(value):
     return tuple(tuple(m) for m in value or ())
 
 
+def task_identity(brief, parent_bundle_hash):
+    return digest({"brief": brief, "parent_bundle_hash": parent_bundle_hash})
+
+
 def _cohort_key(*, rung, arm, builder_models, builder_profile, reviewer_models, reviewer_profile,
                 review_mode, task_identity, checker, skills):
     return {
@@ -50,7 +54,7 @@ def cohort_key(record):
         reviewer_models=review.get("reviewer_models") or review.get("comparison_reviewer_models"),
         reviewer_profile=review.get("reviewer_profile_hash") or review.get("comparison_reviewer_profile_hash"),
         review_mode=review.get("mode", {}).get("mode", "unrecorded"),
-        task_identity=record["brief_and_inputs"].get("brief_hash"),
+        task_identity=record["brief_and_inputs"].get("task_identity"),
         checker=record["checker"].get("version"),
         skills=digest(record["brief_and_inputs"].get("skill_hashes", [])),
     )
@@ -77,7 +81,7 @@ def cohort_key_for_spec(spec, checker, review_mode, arm=None):
         reviewer_models=reviewer_models,
         reviewer_profile=reviewer_profile,
         review_mode=review_mode,
-        task_identity=digest(spec.brief),
+        task_identity=task_identity(spec.brief, spec.parent_bundle_hash),
         checker=checker,
         skills=digest(spec.skill_hashes),
     )

@@ -268,7 +268,7 @@ def test_comparison_sample__captain_aborts_do_not_complete_sample(rig, monkeypat
     "change",
     [{"profile_hash": "new-builder-profile"}, {"skill_hashes": (("skill", "new-digest"),)}],
 )
-def test_comparison_sample__old_cohort_does_not_pause_new_cohort(rig, monkeypatch, change):
+def test_comparison_sample__completed_old_failures_pause_new_cohort(rig, monkeypatch, change):
     reviewers = (
         (("qwen3.6:35b", "digest-35b"),),
         (("qwen3.8:27b-dflash2-nvfp4-64k", "digest-dflash2"),),
@@ -287,8 +287,9 @@ def test_comparison_sample__old_cohort_does_not_pause_new_cohort(rig, monkeypatc
 
     current = replace(comparison_spec(rig.now, "new-cohort", "full", reviewers[0]), **change)
     rig.store.start(current, rig.now)
-    monkeypatch.setattr(rig.store, "review_mode", lambda *args: "full")
-    assert rig.store.reserve(current, rig.now, "comparison-checker") == "full"
+    monkeypatch.setattr(rig.store, "review_mode", lambda *args: "solo_fallback")
+    with pytest.raises(Stop, match="rung_paused"):
+        rig.store.reserve(current, rig.now, "comparison-checker")
 
 
 @pytest.mark.parametrize(

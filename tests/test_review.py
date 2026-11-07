@@ -28,7 +28,7 @@ from playground.review import (
     tokens,
 )
 from playground.runner import Services, run_attempt
-from playground.scoring import cohort_key, cohort_key_for_spec, score
+from playground.scoring import cohort_key, cohort_key_for_spec, score, task_identity
 
 REPO = Path(__file__).resolve().parents[1]
 NOW = datetime(2026, 11, 4, 15, tzinfo=timezone.utc)
@@ -924,7 +924,7 @@ def test_fallback__missed_bar_in_other_cohort_does_not_apply(review_rig, monkeyp
     cohort = {
         "rung": 1, "arm": "full", "builder_models": REVIEWER, "builder_profile": "config-1",
         "reviewer_models": REVIEWER, "reviewer_profile": "reviewer-instructions-v1", "review_mode": "full",
-        "task_identity": digest(brief), "checker": "p4r-fake-file-check-v1", "skills": digest([]),
+        "task_identity": task_identity(brief, spec.parent_bundle_hash), "checker": "p4r-fake-file-check-v1", "skills": digest([]),
         "tools": digest(["read", "write"]),
     }
     monkeypatch.setattr(scoring, "score", lambda records, signoffs=(): {"reviewer_models": [{"cohort": cohort, "status": "missed"}]})
@@ -1126,6 +1126,7 @@ def record_for(
     builder=REVIEWER,
     rung=1,
     task="task-1",
+    parent_hash="parent-1",
     review_mode=None,
 ):
     """A minimal closed record with only the fields scoring reads."""
@@ -1134,7 +1135,12 @@ def record_for(
         "identity": {"attempt_id": f"{arm}-{reviewer[0][0] if reviewed else 'solo'}-{n}", "rung": rung},
         "model_and_profile": {"models": builder, "configuration_hash": "config-1"},
         "checker": {"version": "p3-deterministic-v1"},
-        "brief_and_inputs": {"skill_hashes": ["skills-v1"], "brief_hash": task},
+        "brief_and_inputs": {
+            "skill_hashes": ["skills-v1"],
+            "brief_hash": task,
+            "task_identity": task_identity(task, parent_hash),
+            "parent_bundle_hash": parent_hash,
+        },
         "outcome": {"status": status, "kind": "x"},
         "review": {
             "arm": arm,
@@ -1258,6 +1264,17 @@ def test_scoring__solo_results_for_other_task_do_not_pair():
     result = score(records, scoring_signoffs(records))
     assert bar_for(result, REVIEWER)["checks"]["uplift"] is None
     assert bar_for(result, REVIEWER)["status"] == "insufficient_data"
+
+
+def test_scoring__solo_results_for_other_parent_bundle_do_not_pair():
+    full = [record_for(n, "full", status="passed", parent_hash="parent-a") for n in range(10)]
+    solo = [record_for(n, "solo", status="passed", parent_hash="parent-b") for n in range(10)]
+
+    result = score([calibrated(REVIEWER)] + full + solo, scoring_signoffs(full))
+
+    comparison = bar_for(result, REVIEWER)
+    assert comparison["checks"]["uplift"] is None
+    assert comparison["solo"] is None
 
 
 def test_scoring__exact_fifteen_point_difference_meets_bar():

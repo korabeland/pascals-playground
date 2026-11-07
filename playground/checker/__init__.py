@@ -67,17 +67,21 @@ def runner_evidence(record):
             timestamp = datetime.fromisoformat(event["time"]["utc"]) if "time" in event else None
             if kind == "request":
                 requests += 1
-                pending[data["id"]] = timestamp
+                pending[data["id"]] = (timestamp, data.get("role", "builder"))
             elif kind == "reply":
-                start = pending.pop(data["request_id"], None)
+                request = pending.pop(data["request_id"], None)
+                start, role = request if request else (None, "builder")
                 if (
                     start is None
                     or timestamp is None
                     or not 0 <= (timestamp - start).total_seconds() < limits["request_seconds"]
-                    or data["cut_off"]
-                    or not 0 <= data["tokens"] <= limits["reply_tokens"]
+                    or role != "reviewer"
+                    and (data["cut_off"] or not 0 <= data["tokens"] <= limits["reply_tokens"])
                 ):
                     failures.append("reply/deadline/cutoff")
+            elif kind == "request_released":
+                if data.get("request_ack") is True:
+                    pending.pop(data["request_id"], None)
             elif kind == "tool":
                 tools += 1
                 tool_started = timestamp
@@ -362,7 +366,17 @@ class BrowserChecker:
         if not self.ready:
             raise RuntimeError("browser/WebGL preflight has not passed before attempt")
         record = self.records.read(self.attempt_id)
-        cut_off = any(e["kind"] == "reply" and e["data"].get("cut_off") for e in record["log"])
+        roles = {
+            event["data"]["id"]: event["data"].get("role", "builder")
+            for event in record["log"]
+            if event["kind"] == "request"
+        }
+        cut_off = any(
+            event["kind"] == "reply"
+            and event["data"].get("cut_off")
+            and roles.get(event["data"]["request_id"], "builder") != "reviewer"
+            for event in record["log"]
+        )
         result = self._run(cut_off=cut_off)
         if result["status"] == "setup_failure":
             raise RuntimeError("browser setup failure: " + ", ".join(result["findings"]))

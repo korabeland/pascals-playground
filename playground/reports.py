@@ -36,6 +36,7 @@ def review_summary(review):
     calibration = review.get("calibration")
     return {
         "arm": review["arm"],
+        "mode": review.get("mode", {}).get("mode", "unrecorded"),
         "reviewer_models": review["reviewer_models"],
         "reviewer_profile_hash": review["reviewer_profile_hash"],
         "allowances": review["allowances"],
@@ -120,8 +121,12 @@ def condition(record):
     review = record.get("review")
     if not review:
         return "playground-offline-unscored-export"
-    reviewer = "+".join(tag for tag, _ in review["reviewer_models"]) or "none"
-    return f"playground-offline-unscored-export:{review['arm']}:reviewer={reviewer}"
+    mode = review.get("mode", {}).get("mode", "unrecorded")
+    identity = review["reviewer_models"] if mode == "full" else ()
+    reviewer = "+".join(f"{tag}@{digest}" for tag, digest in identity) or "none"
+    profile = review["reviewer_profile_hash"] if mode == "full" else "none"
+    arm = "full" if mode == "full" else mode
+    return f"playground-offline-unscored-export:{arm}:reviewer={reviewer}:profile={profile}"
 
 
 def export_evals(records, attempt_id):

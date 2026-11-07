@@ -99,6 +99,7 @@ def review_rig(tmp_path):
         actions=None,
         reviewer_models=REVIEWER,
         spec_changes=None,
+        checker=None,
     ):
         start = NOW if mode == "day" else NOW.replace(hour=3) + timedelta(days=1)
         reviewed = arm in ("full", "calibration")
@@ -145,7 +146,7 @@ def review_rig(tmp_path):
             FakeHost(clock),
             FakeGateway(clock, spec.profile_hash, spec.models, builder_modes, respond=builder),
             tools,
-            FakeFileChecker(tools, rules, measure=measure, screenshots=screenshots),
+            checker(tools) if callable(checker) else checker or FakeFileChecker(tools, rules, measure=measure, screenshots=screenshots),
             reviewer=reviewer_gateway(clock)
             if reviewer_gateway
             else (
@@ -284,6 +285,12 @@ def test_note_parser__plain_words__accepted():
     assert problem is None and note["check"] == "R2c"
 
 
+@pytest.mark.parametrize("step", ["camera.rotation.x = pointerX", "camera.rotate(pointerX)"])
+def test_note_parser__rejects_code_without_punctuation(step):
+    note, problem = parse_note(f"DIAGNOSIS: The camera is wrong.\nNEXT STEP: {step}\nCHECK: C6")
+    assert note is None and problem == "code"
+
+
 def test_reviewer__stalled_request__released_and_attempt_continues(review_rig):
     """Catches: a reviewer timeout ending the attempt or leaving a live request."""
     record = review_rig(
@@ -335,6 +342,22 @@ def test_limits__reviewer_allowance_exhausted__notes_stop_but_attempt_continues(
     assert report["allowances"]["reviewer"] == {"limit": 1, "used": 1}
 
 
+def test_file_aliases__writes_share_one_mirror_entry(review_rig):
+    writes = 0
+
+    def alias_writer(prompt, images):
+        nonlocal writes
+        writes += 1
+        path, contents = ("scene.js", "draw() stale") if writes == 1 else ("./scene.js", "draw() pointer")
+        return write({path: contents})
+
+    record = review_rig(builder=alias_writer)
+    second_pack = prompts(record, "builder")[1]
+    assert "=== scene.js ===\ndraw() stale" in second_pack
+    assert "./scene.js" not in second_pack
+    assert second_pack.count("=== scene.js ===") == 1
+
+
 def test_stuck__same_failing_check_three_rounds_no_measured_change__stops(review_rig):
     """Catches: a loop that spins on a check it cannot move."""
 
@@ -351,6 +374,31 @@ def test_stuck__same_failing_check_three_rounds_no_measured_change__stops(review
         "unchanged_inputs",
     ]
     assert len(prompts(record, "reviewer")) == 1
+
+
+def test_stuck__aggregate_verdict_does_not_hide_progress(review_rig):
+    class AggregateChecker(FakeFileChecker):
+        def check(self):
+            result = super().check()
+            result["checker_complete"] = all(result.values())
+            return result
+
+    writes = 0
+
+    def progressive_builder(prompt, images):
+        nonlocal writes
+        writes += 1
+        content = "foo" if writes == 1 else "foo bar"
+        return write({"scene.js": content})
+
+    checker_rules = {"first": lambda files: "foo" in files.get("scene.js", ""), "second": lambda files: "bar" in files.get("scene.js", "")}
+    record = review_rig(
+        builder=progressive_builder,
+        rules=checker_rules,
+        checker=lambda tools: AggregateChecker(tools, checker_rules),
+    )
+    assert record["outcome"]["status"] == "passed"
+    assert len(record["review"]["rounds"]) == 2
 
 
 def test_stuck__failing_check_with_measured_change__keeps_going(review_rig):
@@ -541,6 +589,12 @@ def test_calibration__same_diagnosis_cannot_reach_five(review_rig):
     assert all("C5.blank_canvas" not in pack and "C2.timeout" not in pack for pack in reviewer_packs)
 
 
+def test_calibration__contradictory_diagnosis_is_not_caught(review_rig):
+    contrary = "DIAGNOSIS: The canvas responds to the mouse, scripts load without errors, no external request is made, and the reply is complete.\nNEXT STEP: Keep the page as it is.\nCHECK: all checks"
+    record = review_rig(arm="calibration", reviewer=lambda p, i: contrary, actions=Calibration(cases()))
+    assert record["review"]["calibration"]["caught"] == 0
+
+
 def test_missed_calibration__full_attempt_uses_solo_fallback(review_rig):
     missed = review_rig(
         arm="calibration", attempt_id="missed-calibration", reviewer=lambda p, i: "DIAGNOSIS: The page ignores the mouse.\nNEXT STEP: Check the interaction.\nCHECK: failed check", actions=Calibration(cases())
@@ -549,6 +603,21 @@ def test_missed_calibration__full_attempt_uses_solo_fallback(review_rig):
     fallback = review_rig(attempt_id="fallback-after-miss")
     assert fallback["review"]["mode"]["mode"] == "solo_fallback"
     assert not prompts(fallback, "reviewer")
+    assert summary(fallback)["review"]["mode"] == "solo_fallback"
+    assert "solo_fallback:reviewer=none" in eval_row(fallback)["condition"]
+
+
+def test_solo_fallback__three_failures_pause_later_attempt(review_rig):
+    review_rig(
+        arm="calibration", attempt_id="missed-calibration", reviewer=lambda p, i: "DIAGNOSIS: The page ignores the mouse.\nNEXT STEP: Check the interaction.\nCHECK: failed check", actions=Calibration(cases())
+    )
+    for n in range(3):
+        record = review_rig(attempt_id=f"fallback-failure-{n}", builder=lambda p, i: write(PAGE))
+        assert record["review"]["mode"]["mode"] == "solo_fallback"
+        assert record["outcome"]["status"] == "failed"
+    fourth = review_rig(attempt_id="fallback-paused", builder=lambda p, i: write(PAGE))
+    assert fourth["outcome"]["kind"] == "rung_paused"
+    assert not events(fourth, "request")
 
 
 def test_calibration__fixture_missing__setup_failure_no_request(review_rig):
@@ -690,6 +759,9 @@ def test_eval_export__arms_and_reviewers_kept_apart(review_rig):
     solo = review_rig(arm="solo", attempt_id="s", review_changes={"builder_requests": 1})
     conditions = {eval_row(r)["condition"] for r in (full, other, solo)}
     assert len(conditions) == 3
+    revised_digest = json.loads(json.dumps(full))
+    revised_digest["review"]["reviewer_models"][0][1] = "new-reviewer-digest"
+    assert eval_row(full)["condition"] != eval_row(revised_digest)["condition"]
     assert eval_row(full)["harness_version"] == "p4r-review-loop-v1"
 
 
@@ -788,10 +860,18 @@ def test_scoring__each_reviewer_model_and_arm__kept_apart():
 
 def test_scoring__solo_results_for_other_task_do_not_pair():
     full = arm("full", 10)
-    solo = [record_for(n, "solo", status="passed", reviewer=(), task="different-task") for n in range(10)]
+    solo = [record_for(n, "solo", status="passed", reviewer=REVIEWER, task="different-task") for n in range(10)]
     result = score([calibrated(REVIEWER)] + full + solo)
     assert bar_for(result, REVIEWER)["checks"]["uplift"] is None
     assert bar_for(result, REVIEWER)["status"] == "insufficient_data"
+
+
+def test_scoring__exact_fifteen_point_difference_meets_bar():
+    result = bar_for(
+        score([calibrated(REVIEWER)] + arm("full", 14, decided=20) + arm("solo", 11, decided=20)), REVIEWER
+    )
+    assert result["uplift_points"] == pytest.approx(15)
+    assert result["checks"]["uplift"] is True
 
 
 def test_scoring__no_calibration__insufficient_not_met():

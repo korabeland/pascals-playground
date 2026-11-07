@@ -39,6 +39,7 @@ class Attempt:
             spec, services.clock, services.host, services.gateway, emit, self.lease, services.reviewer
         )
         self.active_request = None
+        self.review_mode = None
         self.active_gateway = services.gateway
         self.active_tool = False
         self.requests = self.tool_calls = 0
@@ -241,7 +242,10 @@ class Attempt:
             # are rechecked immediately before spending the one-run reservation.
             self.guard.approval()
             self.guard.check(admission=True)
-            self.records.reserve(spec, services.clock.now())
+            review_mode = self.records.reserve(spec, services.clock.now())
+            self.review_mode = review_mode
+            if spec.review is not None:
+                self.emit("review_mode", {"mode": review_mode})
             self.emit(
                 "network_policy",
                 {

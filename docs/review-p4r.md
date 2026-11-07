@@ -98,9 +98,11 @@ request.
 applies each of six one-defect edits (blank canvas, no mouse response, console
 error, external request, timeout and cut-off output) and records the checker's
 own result for each. `p3_observe(make_checker)` supplies that result from the P3
-browser checker's calibration run. `Calibration(cases)` then gives the reviewer
-exactly the pack it would get in an attempt. A case is caught when the note's
-`CHECK` names the fixture's expected finding. Five of six is a pass.
+browser checker's calibration run. `Calibration(cases)` gives the reviewer the
+page, generic checker results and screenshots. The grader keeps a fixed rubric
+that requires a positive diagnosis of the broken behavior and rejects a
+contradictory diagnosis. The reviewer's `CHECK` line does not determine the
+score. Five of six is a pass.
 
 ## Scoring
 

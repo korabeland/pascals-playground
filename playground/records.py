@@ -206,10 +206,11 @@ class Records:
                 raise Stop("upstream_release_unproven", "setup_failure")
             if spec.mode == "night":
                 self._reserve_night(db, spec, now)
+            terminal_records = [json.loads(value) for (value,) in db.execute("SELECT terminal FROM attempts WHERE terminal IS NOT NULL")]
             failures = 0
+            actual_review_mode = self.review_mode(spec, terminal_records)
             comparison_counts = {}
-            for (value,) in db.execute("SELECT terminal FROM attempts WHERE terminal IS NOT NULL"):
-                record = json.loads(value)
+            for record in terminal_records:
                 data = record.get("review") or {}
                 if record["identity"]["rung"] != spec.rung:
                     continue
@@ -231,8 +232,7 @@ class Records:
                 for reviewer in reviewers
             )
             failed_retries = []
-            for (value,) in db.execute("SELECT terminal FROM attempts WHERE terminal IS NOT NULL"):
-                record = json.loads(value)
+            for record in terminal_records:
                 if record["outcome"]["kind"] == "upstream_release_unproven" and not self._has_release_receipt(
                     record["log"]
                 ):
@@ -258,8 +258,10 @@ class Records:
                 previous_errors = previous["brief_and_inputs"].get("previous_errors", [])
                 if not spec.previous_errors or list(spec.previous_errors) == previous_errors:
                     raise Stop("retry_correction_required", "setup_failure")
-            requested_comparison = spec.review is not None and spec.review.arm in ("full", "solo")
-            if spec.rung > 0 and failures >= 3 and (comparison_complete or not requested_comparison):
+            is_comparison_sample = spec.review is not None and (
+                spec.review.arm == "solo" or actual_review_mode == "full"
+            )
+            if spec.rung > 0 and failures >= 3 and (comparison_complete or not is_comparison_sample):
                 raise Stop("rung_paused", "setup_failure")
             if spec.mode == "day":
                 keys = ["approval:" + spec.approval.reference]
@@ -267,6 +269,7 @@ class Records:
                     db.execute("INSERT INTO reservations VALUES (?,?)", (keys[0], spec.attempt_id))
                 except sqlite3.IntegrityError:
                     raise Stop("approval_used", "setup_failure") from None
+        return actual_review_mode
 
     def _reserve_night(self, db, spec, now):
         """Up to NIGHT_ATTEMPTS sequential attempts per Eastern night (D12).
@@ -510,9 +513,9 @@ class Records:
                 latest = data
         return bool(latest and latest["passed"])
 
-    def reviewer_calibration_missed(self, review):
+    def reviewer_calibration_missed(self, review, records=None):
         latest = None
-        for record in self.terminal():
+        for record in self.terminal() if records is None else records:
             data = (record.get("review") or {}).get("calibration")
             if (
                 data
@@ -521,6 +524,24 @@ class Records:
             ):
                 latest = data
         return bool(latest is not None and not latest["passed"])
+
+    def review_mode(self, spec, records=None):
+        review = spec.review
+        if review is None or review.arm != "full":
+            return review.arm if review else "fixed"
+        from .scoring import score
+
+        missed_bar = any(
+            row["reviewer_models"] == review.reviewer_models
+            and row["reviewer_profile"] == review.reviewer_profile_hash
+            and row["status"] == "missed"
+            for row in score(self.terminal() if records is None else records)["reviewer_models"]
+        )
+        return (
+            "solo_fallback"
+            if self.reviewer_calibration_missed(review, records) or missed_bar
+            else "full"
+        )
 
     def correct(self, attempt_id, correction):
         self.read(attempt_id)

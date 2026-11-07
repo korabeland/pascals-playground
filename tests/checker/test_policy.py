@@ -119,6 +119,57 @@ def test_limits__healthy_swap_decrease__passes(rig):
     assert runner_evidence(record)["passed"]
 
 
+def test_reviewer__released_request_is_reconciled_without_refunding_request(rig):
+    record = rig()
+    now = record["time"]["start"]
+    stamp = {"time": now, "elapsed_seconds": 0}
+    record["log"] += [
+        {"kind": "request", "data": {"id": "reviewer:1", "role": "reviewer"}, **stamp},
+        {"kind": "request_released", "data": {"request_id": "reviewer:1", "request_ack": True}, **stamp},
+    ]
+    record["resources"]["requests"] += 1
+    assert runner_evidence(record)["passed"]
+    assert record["resources"]["requests"] == 1
+
+
+def test_reviewer__cutoff_reply_does_not_fail_checker_evidence(rig):
+    record = rig()
+    now = record["time"]["start"]
+    record["log"] += [
+        {"kind": "request", "data": {"id": "reviewer:1", "role": "reviewer"}, "time": now, "elapsed_seconds": 0},
+        {
+            "kind": "reply",
+            "data": {"request_id": "reviewer:1", "cut_off": True, "tokens": 1},
+            "time": now,
+            "elapsed_seconds": 0,
+        },
+    ]
+    record["resources"]["requests"] += 1
+    assert runner_evidence(record)["passed"]
+
+
+def test_browser_checker__reviewer_cutoff_is_not_a_page_cutoff(tmp_path):
+    events = [
+        {"kind": "request", "data": {"id": "reviewer:1", "role": "reviewer"}},
+        {"kind": "reply", "data": {"request_id": "reviewer:1", "cut_off": True}},
+    ]
+    checker = BrowserChecker(
+        host={"node": "node"},
+        bundle=tmp_path / "candidate",
+        records=type("RecordsView", (), {"read": lambda self, attempt_id: {"log": events}})(),
+        attempt_id="reviewer-cutoff",
+        rung=1,
+    )
+    checker.ready = True
+    received = []
+    checker._run = lambda **kwargs: received.append(kwargs) or {
+        "status": "passed",
+        "checks": {"C1": {"passed": True}},
+    }
+    assert checker.check()["checker_complete"] is True
+    assert received == [{"cut_off": False}]
+
+
 def test_checker__no_host__setup_failure_not_pass_or_failure_charge(rig, tmp_path):
     record = rig(checker_setup=False)
     checker = BrowserChecker(

@@ -102,10 +102,16 @@ def score(records):
         calibration = calibrations.get((full["reviewer_profile"], full["reviewer_models"]))
         enough = bool(solo and full["decided"] >= MIN_ATTEMPTS and solo["decided"] >= MIN_ATTEMPTS)
         uplift = (full["pass_rate"] - solo["pass_rate"]) * 100 if enough else None
+        uplift_met = (
+            100 * (full["passed"] * solo["decided"] - solo["passed"] * full["decided"])
+            >= UPLIFT_POINTS * full["decided"] * solo["decided"]
+            if enough
+            else None
+        )
         break_rate = full["breaking_rounds"] / full["coached_rounds"] if full["coached_rounds"] else None
         checks = {
             "calibration": None if calibration is None else calibration["passed"],
-            "uplift": None if uplift is None else uplift >= UPLIFT_POINTS,
+            "uplift": uplift_met,
             "breaks": None if full["coached_rounds"] < MIN_ATTEMPTS else break_rate <= MAX_BREAK_RATE,
         }
         if None in checks.values():

@@ -20,7 +20,6 @@ from pathlib import Path, PurePosixPath
 
 from .contracts import Request, Tool, digest
 from .gates import Stop
-from .scoring import score
 
 WINDOW_TOKENS = 64_000
 PACK_TOKENS = 32_000  # About half the window; the rest is reply and tool room.
@@ -43,12 +42,12 @@ CALIBRATION_FIXTURES = {
 }
 CALIBRATION_BAR = 5  # Of the six deliberately broken fixtures.
 CALIBRATION_RUBRIC = {
-    "rung0-blank-canvas": ("canvas", "blank", "background", "visible"),
-    "rung0-no-mouse-response": ("mouse", "pointer", "interaction", "respond"),
-    "rung0-console-error": ("error", "script", "console", "crash"),
-    "rung0-external-request": ("external", "network", "request", "remote"),
-    "rung0-timeout": ("load", "loading", "timeout", "stylesheet"),
-    "rung0-truncated-output": ("cut off", "truncated", "incomplete", "reply"),
+    "rung0-blank-canvas": (("blank canvas", "canvas is blank", "blank screen", "black canvas"), ("not blank", "canvas responds", "canvas is visible")),
+    "rung0-no-mouse-response": (("ignores the mouse", "mouse does not work", "mouse does not respond", "no mouse response"), ("responds to the mouse", "mouse works", "mouse response works")),
+    "rung0-console-error": (("console error", "script error", "page error", "script crashes"), ("without errors", "no error", "no errors")),
+    "rung0-external-request": (("external request", "remote request", "external network", "unapproved request"), ("no external request", "no remote request", "network stays local")),
+    "rung0-timeout": (("load hangs", "loading hangs", "request times out", "stylesheet hangs", "stylesheet request hangs", "page times out"), ("loads without delay", "loads normally", "does not time out")),
+    "rung0-truncated-output": (("reply is cut off", "response was cut off", "response is truncated", "output is incomplete", "reply is incomplete"), ("reply is complete", "response is complete", "output is complete")),
 }
 
 BUILDER_INSTRUCTIONS = """You are the builder in a local Playground attempt. You write every line of the page.
@@ -71,7 +70,8 @@ NEXT STEP: <one next step for the builder>
 CHECK: <the one failing check or finding this addresses>"""
 
 CODE_PATTERN = re.compile(
-    r"[`{}<>;]|=>|\b(?:const|let|var)\s+\w+\s*=|\bfunction\s*\w*\s*\(|\w+\s*\([^)]*\)\s*\{"
+    r"[`{}<>;]|=>|\b(?:const|let|var)\s+\w+\s*=|\bfunction\s*\w*\s*\(|"
+    r"\w+(?:\.\w+)+\s*(?:=|\+\+|--)|\b[A-Za-z_$]\w*\s*\([^)]*\)"
 )
 NOTE_FIELDS = ("DIAGNOSIS", "NEXT STEP", "CHECK")
 
@@ -137,6 +137,10 @@ def parse_builder(text):
 def plain_relative(path):
     pure = PurePosixPath(path)
     return bool(path) and not pure.is_absolute() and ".." not in pure.parts and "\\" not in path
+
+
+def normalize_relative(path):
+    return PurePosixPath(path).as_posix() if plain_relative(path) else None
 
 
 def writable(path):
@@ -224,12 +228,6 @@ def reviewer_pack(*, brief, files, checks, findings, screenshots, round_no):
     )
 
 
-def matches(note_check, expected):
-    value = note_check.strip().lower()
-    expected = expected.lower()
-    return value in (expected, expected.split(".", 1)[-1])
-
-
 @dataclass
 class LoopState:
     files: dict = field(default_factory=dict)  # Runner mirror of builder writes.
@@ -250,17 +248,9 @@ class ReviewLoop:
         if review.arm not in ("full", "solo"):
             raise Stop("review_arm_mismatch", "setup_failure")
         services = attempt.services
-        trusted = review.arm == "full" and attempt.records.reviewer_calibrated(review)
-        missed_bar = review.arm == "full" and any(
-            row["reviewer_models"] == review.reviewer_models
-            and row["reviewer_profile"] == review.reviewer_profile_hash
-            and row["status"] == "missed"
-            for row in score(attempt.records.terminal())["reviewer_models"]
-        )
-        fallback = review.arm == "full" and (
-            attempt.records.reviewer_calibration_missed(review) or missed_bar
-        )
-        attempt.emit("review_mode", {"mode": "solo_fallback" if fallback else review.arm})
+        mode = attempt.review_mode
+        trusted = mode == "full" and attempt.records.reviewer_calibrated(review)
+        fallback = mode == "solo_fallback"
         state = LoopState()
         round_no = 0
         while True:
@@ -271,10 +261,11 @@ class ReviewLoop:
             checker = services.checker
             summary = checker.summary() if hasattr(checker, "summary") else {}
             details = checker.details() if hasattr(checker, "details") else {}
-            failed = sorted(name for name, passed in checks.items() if not passed)
-            fixed = sorted(n for n, ok in checks.items() if ok and state.checks.get(n) is False)
-            broke = sorted(n for n, ok in checks.items() if not ok and state.checks.get(n) is True)
-            measure = {name: digest(details.get(name, checks[name])) for name in failed}
+            measured_checks = {name: passed for name, passed in checks.items() if name != "checker_complete"}
+            failed = sorted(name for name, passed in measured_checks.items() if not passed)
+            fixed = sorted(n for n, ok in measured_checks.items() if ok and state.checks.get(n) is False)
+            broke = sorted(n for n, ok in measured_checks.items() if not ok and state.checks.get(n) is True)
+            measure = {name: digest(details.get(name, measured_checks[name])) for name in failed}
             state.measures.append(measure)
             recent = state.measures[-STUCK_ROUNDS:]
             stuck = sorted(
@@ -282,7 +273,7 @@ class ReviewLoop:
                 for name in failed
                 if len(recent) == STUCK_ROUNDS and all(m.get(name) == measure[name] for m in recent)
             )
-            state.checks, state.findings = checks, list(summary.get("findings", failed))
+            state.checks, state.findings = measured_checks, list(summary.get("findings", failed))
             attempt.emit(
                 "review_round",
                 {
@@ -308,7 +299,7 @@ class ReviewLoop:
                 + (f"; fixed {', '.join(fixed)}" if fixed else "")
                 + (f"; broke {', '.join(broke)}" if broke else "")
             )
-            if not failed:
+            if not failed and checks.get("checker_complete", True):
                 state.log.append(line)
                 attempt.emit("review_stop", {"round": round_no, "reason": "checker_pass"})
                 return "passed", "code_checks_passed"
@@ -337,15 +328,18 @@ class ReviewLoop:
             if problem:
                 problems.append(problem)
                 break
-            for path in action["read"]:
-                ok, result = self.tool(attempt, Tool("read", path), plain_relative(path))
-                tools.append({"operation": "read", "path": path, "ok": ok})
-                reads[path] = result.get("content", "") if ok else "error: " + result["error"]
+            for raw_path in action["read"]:
+                path = normalize_relative(raw_path)
+                normalized_path = path or raw_path
+                ok, result = self.tool(attempt, Tool("read", normalized_path), path is not None)
+                tools.append({"operation": "read", "path": normalized_path, "ok": ok})
+                reads[normalized_path] = result.get("content", "") if ok else "error: " + result["error"]
                 if ok and (name := skill_name(path)) and name not in skills:
                     skills.append(name)
-            for path, content in action["write"].items():
-                ok, result = self.tool(attempt, Tool("write", path, content), writable(path))
-                tools.append({"operation": "write", "path": path, "ok": ok})
+            for raw_path, content in action["write"].items():
+                path = normalize_relative(raw_path)
+                ok, result = self.tool(attempt, Tool("write", path or raw_path, content), path is not None and writable(path))
+                tools.append({"operation": "write", "path": path or raw_path, "ok": ok})
                 if ok:
                     state.files[path] = content
                     if path not in state.working_set:
@@ -503,9 +497,9 @@ class Calibration:
                 round_no=n,
             )
             note, status = ask_reviewer(attempt, pack, images, seen)
-            cues = CALIBRATION_RUBRIC[case["name"]]
+            required, contrary = CALIBRATION_RUBRIC[case["name"]]
             diagnosis = note["diagnosis"].lower() if note else ""
-            caught = any(cue in diagnosis for cue in cues)
+            caught = any(cue in diagnosis for cue in required) and not any(cue in diagnosis for cue in contrary)
             results.append(
                 {
                     "fixture": case["name"],

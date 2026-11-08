@@ -1,6 +1,6 @@
 {
   "rung": 1,
-  "finding": "C2.console_or_page_error",
+  "finding": "candidate.execution_error",
   "changes": [
     {
       "file": "scene.js",

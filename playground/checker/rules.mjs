@@ -55,7 +55,7 @@ export function measure({rule, rung, wakeLimit, startingBoatIds, startingBoundar
     const t=v?Math.max(0,Math.min(1,((p[0]-a[0])*dx+(p[1]-a[1])*dy)/v)):0;
     return dist([a[0]+t*dx,a[1]+t*dy],p);
   };
-  const step = (dt=1/60, draw=true) => {
+  const step = (dt=1/60, draw=false) => {
     const previous=lastFrame||state();measuredSteps++;api.advance(dt,draw);const s=state();
     if(rung>=2){checkBoundary(s);wakeState(s);}
     if(rung>=2){

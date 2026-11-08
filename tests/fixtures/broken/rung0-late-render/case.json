@@ -1,0 +1,16 @@
+{
+  "rung": 0,
+  "finding": "C2.console_or_page_error",
+  "changes": [
+    {
+      "file": "scene.js",
+      "from": "const render=()=>document.querySelector('#shape').style.transform=`translateX(${x-200}px)`;",
+      "to": "const render=()=>{if(t>5||performance.now()>5000)throw Error('late draw');document.querySelector('#shape').style.transform=`translateX(${x-200}px)`;};"
+    },
+    {
+      "file": "scene.js",
+      "from": "advance(dt){t+=dt;render();}",
+      "to": "advance(dt,draw=true){t+=dt;if(draw)render();}"
+    }
+  ]
+}

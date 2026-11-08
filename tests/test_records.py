@@ -42,7 +42,12 @@ def comparison_spec(now, name, arm, reviewer, reviewer_profile="reviewer-profile
             comparison_reviewer_models=reviewer,
         )
     )
-    value = replace(spec(now, name), mode="day", review=review, approval=Approval("approval-" + name, now, "captain", "binding"))
+    value = replace(
+        spec(now, name),
+        mode="day",
+        review=review,
+        approval=Approval("approval-" + name, now, "captain", "binding"),
+    )
     return value
 
 
@@ -129,9 +134,10 @@ def test_fresh_records__calibration_signoffs_are_append_only_history(rig):
             "INSERT INTO calibration_signoffs(cohort_key, signoff) VALUES (?, ?)",
             ("same-cohort", "corrected"),
         )
-        assert [row[0] for row in db.execute(
-            "SELECT signoff FROM calibration_signoffs ORDER BY seq"
-        )] == ["first", "corrected"]
+        assert [row[0] for row in db.execute("SELECT signoff FROM calibration_signoffs ORDER BY seq")] == [
+            "first",
+            "corrected",
+        ]
         with pytest.raises(sqlite3.IntegrityError, match="immutable"):
             db.execute("UPDATE calibration_signoffs SET signoff='rewritten' WHERE seq=1")
         with pytest.raises(sqlite3.IntegrityError, match="append only"):
@@ -306,7 +312,10 @@ def test_comparison_sample__completed_old_failures_pause_new_cohort(rig, monkeyp
 
 @pytest.mark.parametrize(
     "reviewer,profile",
-    [(("qwen3.6:35b", "new-digest"), "reviewer-profile"), (("qwen3.6:35b", "digest-35b"), "new-reviewer-profile")],
+    [
+        (("qwen3.6:35b", "new-digest"), "reviewer-profile"),
+        (("qwen3.6:35b", "digest-35b"), "new-reviewer-profile"),
+    ],
 )
 def test_comparison_sample__retired_reviewer_identity_does_not_pause_new_cohort(
     rig, monkeypatch, reviewer, profile
@@ -336,8 +345,10 @@ def test_comparison_sample__retired_reviewer_identity_does_not_pause_new_cohort(
 
 @pytest.mark.parametrize(
     "retired_reviewer,retired_profile",
-    [(("qwen3.8:27b-dflash2-nvfp4-64k", "retired-digest"), "reviewer-profile"),
-     (("qwen3.6:35b", "digest-35b"), "retired-profile")],
+    [
+        (("qwen3.8:27b-dflash2-nvfp4-64k", "retired-digest"), "reviewer-profile"),
+        (("qwen3.6:35b", "digest-35b"), "retired-profile"),
+    ],
 )
 def test_comparison_sample__retired_partial_identity_does_not_delay_pause(
     rig, monkeypatch, retired_reviewer, retired_profile

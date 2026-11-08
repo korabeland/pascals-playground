@@ -167,7 +167,12 @@ def test_reviewer__cutoff_reply_does_not_fail_checker_evidence(rig):
     record = rig()
     now = record["time"]["start"]
     record["log"] += [
-        {"kind": "request", "data": {"id": "reviewer:1", "role": "reviewer"}, "time": now, "elapsed_seconds": 0},
+        {
+            "kind": "request",
+            "data": {"id": "reviewer:1", "role": "reviewer"},
+            "time": now,
+            "elapsed_seconds": 0,
+        },
         {
             "kind": "reply",
             "data": {"request_id": "reviewer:1", "cut_off": True, "tokens": 1},
@@ -223,10 +228,13 @@ def test_browser_checker__reviewer_cutoff_is_not_a_page_cutoff(tmp_path):
     )
     checker.ready = True
     received = []
-    checker._run = lambda **kwargs: received.append(kwargs) or {
-        "status": "passed",
-        "checks": {"C1": {"passed": True}},
-    }
+    checker._run = lambda **kwargs: (
+        received.append(kwargs)
+        or {
+            "status": "passed",
+            "checks": {"C1": {"passed": True}},
+        }
+    )
     assert checker.check()["checker_complete"] is True
     assert received == [{"cut_off": False}]
 

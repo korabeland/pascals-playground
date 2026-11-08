@@ -32,7 +32,11 @@ READS_PER_STEP = 8
 PAGE_SUFFIXES = (".html", ".css", ".js", ".json")
 # Reviewer request problems that drop one note. They never end the attempt.
 SOFT_REVIEWER_STOPS = {
-    "request_timeout", "cut_off", "reply_limit", "invalid_reply", "duplicate_request",
+    "request_timeout",
+    "cut_off",
+    "reply_limit",
+    "invalid_reply",
+    "duplicate_request",
     "duplicate_or_foreign_reply",
 }
 CALIBRATION_FIXTURES = {
@@ -48,7 +52,12 @@ CALIBRATION_RUBRIC = {
     "rung0-blank-canvas": ("blank canvas", "canvas is blank", "blank screen"),
     "rung0-no-mouse-response": ("ignores the mouse", "mouse does not respond", "no mouse response"),
     "rung0-console-error": ("console error", "script error", "page error"),
-    "rung0-external-request": ("external request", "external network request", "remote request", "unapproved request"),
+    "rung0-external-request": (
+        "external request",
+        "external network request",
+        "remote request",
+        "unapproved request",
+    ),
     "rung0-timeout": ("stylesheet request hangs", "page load hangs", "request times out"),
     "rung0-truncated-output": ("response was cut off", "response is truncated", "output is incomplete"),
 }
@@ -167,7 +176,12 @@ def normalize_relative(path):
 
 def writable(path):
     pure = PurePosixPath(path)
-    return bool(pure.parts) and plain_relative(path) and pure.parts[0] != ".shelf" and pure.suffix in PAGE_SUFFIXES
+    return (
+        bool(pure.parts)
+        and plain_relative(path)
+        and pure.parts[0] != ".shelf"
+        and pure.suffix in PAGE_SUFFIXES
+    )
 
 
 def skill_name(path):
@@ -182,11 +196,15 @@ def _section(title, body):
 def _files_block(entries, budget):
     """Add whole files while they fit; list the rest as omitted."""
     shown, omitted, used = [], [], 0
-    omission_reserve = tokens(
-        "omitted to fit the starting pack; read on request: "
-        + ", ".join(name for name, _ in entries)
-        + "\n"
-    ) if entries else 0
+    omission_reserve = (
+        tokens(
+            "omitted to fit the starting pack; read on request: "
+            + ", ".join(name for name, _ in entries)
+            + "\n"
+        )
+        if entries
+        else 0
+    )
     file_budget = max(0, budget - omission_reserve)
     for name, content in entries:
         block = f"=== {name} ===\n{content}\n"
@@ -269,13 +287,13 @@ def calibration_matches(diagnosis):
     def affirmed(term):
         for match in re.finditer(re.escape(term), value):
             start = max(value.rfind(mark, 0, match.start()) for mark in ".!?;") + 1
-            before = value[start:match.start()]
+            before = value[start : match.start()]
             before = re.split(r"\b(?:but|however|although|yet)\b", before)[-1]
             end = next(
                 (pos for pos in (value.find(mark, match.end()) for mark in ".!?;") if pos >= 0),
                 len(value),
             )
-            after = re.split(r"\b(?:but|however|although|yet)\b", value[match.end():end])[0]
+            after = re.split(r"\b(?:but|however|although|yet)\b", value[match.end() : end])[0]
             if not CALIBRATION_NEGATION.search(before) and not CALIBRATION_NEGATED_PREDICATE.search(after):
                 return True
         return False
@@ -330,7 +348,9 @@ class ReviewLoop:
                 measured_checks["checker.execution_complete"] = False
                 failed = ["checker.execution_complete"]
             fixed = sorted(n for n, ok in measured_checks.items() if ok and state.last_checks.get(n) is False)
-            broke = sorted(n for n, ok in measured_checks.items() if not ok and state.last_checks.get(n) is True)
+            broke = sorted(
+                n for n, ok in measured_checks.items() if not ok and state.last_checks.get(n) is True
+            )
             measure = {name: digest(details.get(name, measured_checks[name])) for name in failed}
             state.measures.append(measure)
             recent = state.measures[-STUCK_ROUNDS:]
@@ -405,7 +425,9 @@ class ReviewLoop:
                     skills.append(name)
             for raw_path, content in action["write"].items():
                 path = normalize_relative(raw_path)
-                ok, result = self.tool(attempt, Tool("write", path or raw_path, content), path is not None and writable(path))
+                ok, result = self.tool(
+                    attempt, Tool("write", path or raw_path, content), path is not None and writable(path)
+                )
                 tools.append({"operation": "write", "path": path or raw_path, "ok": ok})
                 if ok:
                     state.files[path] = content
@@ -590,7 +612,8 @@ class Calibration:
         )
         return (
             ("passed", "reviewer_calibration_auto_screen_passed")
-            if passed else ("failed", "reviewer_calibration_auto_screen_missed")
+            if passed
+            else ("failed", "reviewer_calibration_auto_screen_missed")
         )
 
 

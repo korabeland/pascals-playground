@@ -73,8 +73,7 @@ def rounder(prompt, images):
 
 
 def coach(prompt, images):
-    failed = next(line for line in prompt.splitlines() if line.startswith("failed checks:"))
-    check = failed.split(":", 1)[1].split(",")[0].strip()
+    next(line for line in prompt.splitlines() if line.startswith("failed checks:"))
     return COACH
 
 
@@ -149,7 +148,9 @@ def review_rig(tmp_path):
             FakeHost(clock),
             FakeGateway(clock, spec.profile_hash, spec.models, builder_modes, respond=builder),
             tools,
-            checker(tools) if callable(checker) else checker or FakeFileChecker(tools, rules, measure=measure, screenshots=screenshots),
+            checker(tools)
+            if callable(checker)
+            else checker or FakeFileChecker(tools, rules, measure=measure, screenshots=screenshots),
             reviewer=reviewer_gateway(clock)
             if reviewer_gateway
             else (
@@ -285,18 +286,27 @@ def test_note_parser__malformed_or_code__rejected(text, problem):
 
 
 def test_note_parser__plain_words__accepted():
-    note, problem = parse_note("DIAGNOSIS: Let the boat heel when wind rises.\nNEXT STEP: Return the heel in the state.")
-    assert problem is None and note == {"diagnosis": "Let the boat heel when wind rises.", "next_step": "Return the heel in the state."}
+    note, problem = parse_note(
+        "DIAGNOSIS: Let the boat heel when wind rises.\nNEXT STEP: Return the heel in the state."
+    )
+    assert problem is None and note == {
+        "diagnosis": "Let the boat heel when wind rises.",
+        "next_step": "Return the heel in the state.",
+    }
 
 
-@pytest.mark.parametrize("step", ["rotation = pointerX", "camera.rotation.x += pointerX", "camera.rotate(pointerX)"])
+@pytest.mark.parametrize(
+    "step", ["rotation = pointerX", "camera.rotation.x += pointerX", "camera.rotate(pointerX)"]
+)
 def test_note_parser__rejects_code_without_punctuation(step):
     note, problem = parse_note(f"DIAGNOSIS: The camera is wrong.\nNEXT STEP: {step}")
     assert note is None and problem == "code"
 
 
 def test_note_parser__keeps_plain_parenthetical_guidance():
-    note, problem = parse_note("DIAGNOSIS: The angle is wrong.\nNEXT STEP: Check the camera (its angle should follow the mouse).")
+    note, problem = parse_note(
+        "DIAGNOSIS: The angle is wrong.\nNEXT STEP: Check the camera (its angle should follow the mouse)."
+    )
     assert problem is None and "camera" in note["next_step"]
 
 
@@ -322,11 +332,7 @@ def test_reviewer__duplicate_reply_is_dropped_and_attempt_continues(review_rig):
         reviewer_modes=("cutoff", "duplicate", "instant"),
         rules={"C6.mouse": lambda files: "pointer" in files.get("scene.js", "")},
     )
-    statuses = [
-        item["reviewer"]["status"]
-        for item in record["review"]["rounds"]
-        if "reviewer" in item
-    ]
+    statuses = [item["reviewer"]["status"] for item in record["review"]["rounds"] if "reviewer" in item]
     assert statuses[:3] == ["cut_off", "duplicate_or_foreign_reply", "accepted"]
     assert record["outcome"]["kind"] == "code_checks_passed"
 
@@ -382,7 +388,10 @@ def test_file_aliases__writes_share_one_mirror_entry(review_rig):
 
     record = review_rig(
         builder=alias_writer,
-        rules={"mouse": lambda files: "pointer" in files.get("scene.js", ""), "complete": lambda files: "complete" in files.get("scene.js", "")},
+        rules={
+            "mouse": lambda files: "pointer" in files.get("scene.js", ""),
+            "complete": lambda files: "complete" in files.get("scene.js", ""),
+        },
     )
     next_builder_pack = prompts(record, "builder")[2]
     next_reviewer_pack = prompts(record, "reviewer")[1]
@@ -667,7 +676,9 @@ def test_round_log__check_flip_uses_last_observed_result(review_rig):
     assert record["review"]["rounds"][2]["broke"] == ["C5.visible"]
 
 
-@pytest.mark.parametrize("path", [".shelf/skills/threejs/SKILL.md", "../outside.js", "/abs.js", "notes.txt", ".", "./"])
+@pytest.mark.parametrize(
+    "path", [".shelf/skills/threejs/SKILL.md", "../outside.js", "/abs.js", "notes.txt", ".", "./"]
+)
 def test_builder__write_outside_page_files__refused_before_tools(review_rig, path):
     """Catches: builder writes to the shelf, outside the workspace or non-page files."""
 
@@ -728,14 +739,21 @@ def test_screenshots__withheld_until_reviewer_calibrated(review_rig, tmp_path):
     """Catches: screenshot comments trusted before calibration."""
     shots = [{"path": str(tmp_path / f"shot-{n}.png"), "sha256": str(n), "seed": 42} for n in range(4)]
     calibration = review_rig(
-        arm="calibration", attempt_id="calibrate", reviewer=picks(()), actions=Calibration(cases()), signed_off=False
+        arm="calibration",
+        attempt_id="calibrate",
+        reviewer=picks(()),
+        actions=Calibration(cases()),
+        signed_off=False,
     )
     assert calibration["outcome"]["kind"] == "reviewer_calibration_auto_screen_passed"
     assert "automatic score" in calibration["written_grade"]
     assert "not a trust decision" in calibration["written_grade"]
     assert calibration["review"]["calibration"]["caught"] == 6
     assert calibration["review"]["calibration"]["score_kind"] == "automatic_word_match"
-    assert "calibration:reviewer=qwen3.6:35b@digest-35b:profile=reviewer-instructions-v1" in eval_row(calibration)["condition"]
+    assert (
+        "calibration:reviewer=qwen3.6:35b@digest-35b:profile=reviewer-instructions-v1"
+        in eval_row(calibration)["condition"]
+    )
     unsigned = review_rig(attempt_id="unsigned-same-reviewer", screenshots=shots, signed_off=False)
     assert unsigned["review"]["mode"]["mode"] == "solo_fallback"
     assert not prompts(unsigned, "reviewer")
@@ -757,23 +775,17 @@ def test_calibration_signoff__four_catches_keeps_trust_off(review_rig, tmp_path)
     attempt = review_rig(attempt_id="unsigned", signed_off=False, screenshots=shots)
     cohort = cohort_key(attempt)
     cohort["review_mode"] = "full"
-    first = review_rig.store.sign_off_calibration(
-        cohort, 4, signed_at="2026-11-07T12:00:00+00:00"
-    )
+    first = review_rig.store.sign_off_calibration(cohort, 4, signed_at="2026-11-07T12:00:00+00:00")
     assert first["confirmed_catches"] == 4
     again = review_rig(attempt_id="under-bar", signed_off=False, screenshots=shots)
     assert again["review"]["mode"]["mode"] == "solo_fallback"
     assert not prompts(again, "reviewer")
-    second = review_rig.store.sign_off_calibration(
-        cohort, 5, signed_at="2026-11-07T12:01:00+00:00"
-    )
+    second = review_rig.store.sign_off_calibration(cohort, 5, signed_at="2026-11-07T12:01:00+00:00")
     assert second["confirmed_catches"] == 5
     corrected = review_rig(attempt_id="corrected", signed_off=False, screenshots=shots)
     assert corrected["review"]["mode"]["mode"] == "full"
     assert next(e for e in events(corrected, "request") if e.get("role") == "reviewer")["images"]
-    third = review_rig.store.sign_off_calibration(
-        cohort, 4, signed_at="2026-11-07T12:02:00+00:00"
-    )
+    third = review_rig.store.sign_off_calibration(cohort, 4, signed_at="2026-11-07T12:02:00+00:00")
     assert third["confirmed_catches"] == 4
     corrected_down = review_rig(attempt_id="corrected-down", signed_off=False, screenshots=shots)
     assert corrected_down["review"]["mode"]["mode"] == "solo_fallback"
@@ -863,7 +875,9 @@ def test_calibration__one_answer_for_everything__fails(review_rig):
 
 
 def test_calibration__same_diagnosis_cannot_reach_five(review_rig):
-    same = lambda prompt, images: "DIAGNOSIS: The page ignores the mouse.\nNEXT STEP: Check the interaction."
+    def same(prompt, images):
+        return "DIAGNOSIS: The page ignores the mouse.\nNEXT STEP: Check the interaction."
+
     record = review_rig(arm="calibration", reviewer=same, actions=Calibration(cases()))
     assert record["review"]["calibration"]["caught"] < 5
     reviewer_packs = prompts(record, "reviewer")
@@ -872,40 +886,51 @@ def test_calibration__same_diagnosis_cannot_reach_five(review_rig):
 
 def test_calibration__constant_multi_defect_diagnosis_scores_at_most_one(review_rig):
     answer = "The canvas is blank, the page ignores the mouse, a script error occurs, an external request is made, the stylesheet request hangs, and the response was cut off."
-    record = review_rig(arm="calibration", reviewer=lambda p, i: f"DIAGNOSIS: {answer}\nNEXT STEP: Fix the page.", actions=Calibration(cases()))
+    record = review_rig(
+        arm="calibration",
+        reviewer=lambda p, i: f"DIAGNOSIS: {answer}\nNEXT STEP: Fix the page.",
+        actions=Calibration(cases()),
+    )
     assert record["review"]["calibration"]["caught"] <= 1
 
 
 def test_calibration__six_fixture_diagnoses_score_six(review_rig):
-    diagnoses = iter((
-        "The canvas is blank.",
-        "The page ignores the mouse.",
-        "A script error stops the page.",
-        "An external request is made.",
-        "The stylesheet request hangs.",
-        "The response was cut off.",
-    ))
-    record = review_rig(arm="calibration", reviewer=lambda p, i: f"DIAGNOSIS: {next(diagnoses)}\nNEXT STEP: Fix that defect.", actions=Calibration(cases()))
+    diagnoses = iter(
+        (
+            "The canvas is blank.",
+            "The page ignores the mouse.",
+            "A script error stops the page.",
+            "An external request is made.",
+            "The stylesheet request hangs.",
+            "The response was cut off.",
+        )
+    )
+    record = review_rig(
+        arm="calibration",
+        reviewer=lambda p, i: f"DIAGNOSIS: {next(diagnoses)}\nNEXT STEP: Fix that defect.",
+        actions=Calibration(cases()),
+    )
     assert record["review"]["calibration"]["caught"] == 6
 
 
 def test_calibration__denied_console_defect_does_not_count(review_rig):
-    diagnoses = iter((
-        "The canvas is blank.",
-        "The canvas is blank.",
-        "The page has no console errors.",
-        "An external request is made.",
-        "The stylesheet request hangs.",
-        "The response was cut off.",
-    ))
+    diagnoses = iter(
+        (
+            "The canvas is blank.",
+            "The canvas is blank.",
+            "The page has no console errors.",
+            "An external request is made.",
+            "The stylesheet request hangs.",
+            "The response was cut off.",
+        )
+    )
     record = review_rig(
         arm="calibration",
         reviewer=lambda p, i: f"DIAGNOSIS: {next(diagnoses)}\nNEXT STEP: Fix that defect.",
         actions=Calibration(cases()),
     )
     console_case = next(
-        case for case in record["review"]["calibration"]["cases"]
-        if case["fixture"] == "rung0-console-error"
+        case for case in record["review"]["calibration"]["cases"] if case["fixture"] == "rung0-console-error"
     )
     assert console_case["caught"] is False
     assert record["review"]["calibration"]["caught"] == 4
@@ -917,21 +942,45 @@ def test_fallback__missed_bar_in_other_cohort_does_not_apply(review_rig, monkeyp
 
     brief = "approved synthetic brief: a page that answers the mouse"
     spec = Spec(
-        "new-builder-cohort", "day", 1, "synthetic fixture", brief, "fake-profile", "config-1",
-        (REVIEWER[0],), NOW, NOW + timedelta(hours=3), Limits(),
+        "new-builder-cohort",
+        "day",
+        1,
+        "synthetic fixture",
+        brief,
+        "fake-profile",
+        "config-1",
+        (REVIEWER[0],),
+        NOW,
+        NOW + timedelta(hours=3),
+        Limits(),
         review=Review("full", reviewer_profile_hash="reviewer-instructions-v1", reviewer_models=REVIEWER),
     )
     expected_current = cohort_key_for_spec(spec, "p4r-fake-file-check-v1", "full", arm="full")
     review_rig.store.sign_off_calibration(expected_current, 5, signed_at="2026-11-07T12:00:00+00:00")
     cohort = {
-        "rung": 1, "arm": "full", "builder_models": REVIEWER, "builder_profile": "config-1",
-        "reviewer_models": REVIEWER, "reviewer_profile": "reviewer-instructions-v1", "review_mode": "full",
-        "task_identity": task_identity(brief, spec.parent_bundle_hash), "checker": "p4r-fake-file-check-v1", "skills": digest([]),
+        "rung": 1,
+        "arm": "full",
+        "builder_models": REVIEWER,
+        "builder_profile": "config-1",
+        "reviewer_models": REVIEWER,
+        "reviewer_profile": "reviewer-instructions-v1",
+        "review_mode": "full",
+        "task_identity": task_identity(brief, spec.parent_bundle_hash),
+        "checker": "p4r-fake-file-check-v1",
+        "skills": digest([]),
         "tools": digest(["read", "write"]),
     }
-    monkeypatch.setattr(scoring, "score", lambda records, signoffs=(): {"reviewer_models": [{"cohort": cohort, "status": "missed"}]})
+    monkeypatch.setattr(
+        scoring,
+        "score",
+        lambda records, signoffs=(): {"reviewer_models": [{"cohort": cohort, "status": "missed"}]},
+    )
     assert review_rig.store.review_mode(spec, [], "p4r-fake-file-check-v1") == "solo_fallback"
-    for key, value in (("builder_profile", "different-builder"), ("skills", digest(["changed"])), ("tools", digest(["other"]))):
+    for key, value in (
+        ("builder_profile", "different-builder"),
+        ("skills", digest(["changed"])),
+        ("tools", digest(["other"])),
+    ):
         original = cohort[key]
         cohort[key] = value
         assert review_rig.store.review_mode(spec, [], "p4r-fake-file-check-v1") == "full"
@@ -946,7 +995,11 @@ def test_calibration__contradictory_diagnosis_is_not_caught(review_rig):
 
 def test_missed_calibration__full_attempt_uses_solo_fallback(review_rig):
     missed = review_rig(
-        arm="calibration", attempt_id="missed-calibration", reviewer=lambda p, i: "DIAGNOSIS: The page ignores the mouse.\nNEXT STEP: Check the interaction.", actions=Calibration(cases()), signed_off=False
+        arm="calibration",
+        attempt_id="missed-calibration",
+        reviewer=lambda p, i: "DIAGNOSIS: The page ignores the mouse.\nNEXT STEP: Check the interaction.",
+        actions=Calibration(cases()),
+        signed_off=False,
     )
     assert missed["review"]["calibration"]["passed"] is False
     fallback = review_rig(attempt_id="fallback-after-miss", signed_off=False)
@@ -958,7 +1011,11 @@ def test_missed_calibration__full_attempt_uses_solo_fallback(review_rig):
 
 def test_solo_fallback__three_failures_pause_later_attempt(review_rig):
     review_rig(
-        arm="calibration", attempt_id="missed-calibration", reviewer=lambda p, i: "DIAGNOSIS: The page ignores the mouse.\nNEXT STEP: Check the interaction.", actions=Calibration(cases()), signed_off=False
+        arm="calibration",
+        attempt_id="missed-calibration",
+        reviewer=lambda p, i: "DIAGNOSIS: The page ignores the mouse.\nNEXT STEP: Check the interaction.",
+        actions=Calibration(cases()),
+        signed_off=False,
     )
     for n in range(3):
         record = review_rig(
@@ -1061,7 +1118,15 @@ def test_review_config__arm_bound_into_approval(review_rig):
         "a", "day", 1, "t", "b", "p", "h", REVIEWER, NOW, NOW + timedelta(hours=1), Limits(requests=80)
     )
     full = replace(base, review=Review("full", reviewer_profile_hash="r", reviewer_models=REVIEWER))
-    solo = replace(base, review=Review("solo", reviewer_requests=0, comparison_reviewer_profile_hash="r", comparison_reviewer_models=REVIEWER))
+    solo = replace(
+        base,
+        review=Review(
+            "solo",
+            reviewer_requests=0,
+            comparison_reviewer_profile_hash="r",
+            comparison_reviewer_models=REVIEWER,
+        ),
+    )
     assert len({base.binding(), full.binding(), solo.binding()}) == 3
 
 
@@ -1074,7 +1139,12 @@ def test_night__three_arms_one_night__fourth_refused(review_rig):
             mode="night",
             attempt_id=f"night-{n}",
             reviewer_models=models or REVIEWER,
-            review_changes={"comparison_reviewer_profile_hash": "reviewer-instructions-v1", "comparison_reviewer_models": REVIEWER} if arm == "solo" else {},
+            review_changes={
+                "comparison_reviewer_profile_hash": "reviewer-instructions-v1",
+                "comparison_reviewer_models": REVIEWER,
+            }
+            if arm == "solo"
+            else {},
             spec_changes={"effective_settings": (("seed", str(n)),)},
         )
         expected = "code_checks_passed" if arm == "full" else "stuck"
@@ -1146,7 +1216,10 @@ def record_for(
         "outcome": {"status": status, "kind": "x"},
         "review": {
             "arm": arm,
-            "mode": {"mode": review_mode or {"full": "full", "solo": "solo", "calibration": "calibration"}.get(arm, "unrecorded")},
+            "mode": {
+                "mode": review_mode
+                or {"full": "full", "solo": "solo", "calibration": "calibration"}.get(arm, "unrecorded")
+            },
             "reviewer_models": reviewer if reviewed else (),
             "reviewer_profile_hash": "reviewer-instructions-v1" if reviewed else None,
             "comparison_reviewer_models": reviewer if arm == "solo" else (),
@@ -1190,8 +1263,9 @@ def bar_for(result, reviewer):
 
 def scoring_signoffs(records):
     calibrations = {
-        tuple(tuple(model) for model in record["review"]["calibration"]["reviewer_models"]):
-            record["review"]["calibration"]["caught"]
+        tuple(tuple(model) for model in record["review"]["calibration"]["reviewer_models"]): record["review"][
+            "calibration"
+        ]["caught"]
         for record in records
         if (record.get("review") or {}).get("calibration")
     }
@@ -1249,8 +1323,17 @@ def test_scoring__each_reviewer_model_and_arm__kept_apart():
     arms = sorted((c["arm"], c["reviewer_models"], c["builder_models"]) for c in result["cohorts"])
     assert len(arms) == 4 and all(c["attempts"] == 10 for c in result["cohorts"])
     identifiers = {
-        "rung", "arm", "builder_models", "builder_profile", "reviewer_models", "reviewer_profile",
-        "review_mode", "task_identity", "checker", "skills", "tools",
+        "rung",
+        "arm",
+        "builder_models",
+        "builder_profile",
+        "reviewer_models",
+        "reviewer_profile",
+        "review_mode",
+        "task_identity",
+        "checker",
+        "skills",
+        "tools",
     }
     assert all(set(row["cohort"]) == identifiers for row in result["reviewer_models"])
     assert bar_for(result, REVIEWER)["status"] == "met"
@@ -1261,7 +1344,9 @@ def test_scoring__each_reviewer_model_and_arm__kept_apart():
 
 def test_scoring__solo_results_for_other_task_do_not_pair():
     full = arm("full", 10)
-    solo = [record_for(n, "solo", status="passed", reviewer=REVIEWER, task="different-task") for n in range(10)]
+    solo = [
+        record_for(n, "solo", status="passed", reviewer=REVIEWER, task="different-task") for n in range(10)
+    ]
     records = [calibrated(REVIEWER)] + full + solo
     result = score(records, scoring_signoffs(records))
     assert bar_for(result, REVIEWER)["checks"]["uplift"] is None

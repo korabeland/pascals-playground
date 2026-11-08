@@ -91,12 +91,11 @@ Eval exports keep the arm and reviewer model in the `condition` column.
 
 ## Nights
 
-Up to three sequential attempts may run per Eastern night, inside Nightshift's
-window with captain work first. [nightshift-p4.md](nightshift-p4.md) has the
-reservation rules. Paired arms on the same task open with the same builder
-request, so each arm in one night needs a distinct recorded seed or other input.
-Without one, the reservation refuses the later arm as a setup failure before any
-request.
+Nightly scheduling and reservation rules belong to
+[nightshift-p4.md](nightshift-p4.md). Paired arms on the same task open with the
+same builder request, so each arm in one night needs a distinct recorded seed or
+other input. Without one, the reservation refuses the later arm as a setup
+failure before any request.
 
 ## Calibration
 

@@ -216,7 +216,10 @@ class Records:
                 raise Stop("upstream_release_unproven", "setup_failure")
             if spec.mode == "night":
                 self._reserve_night(db, spec, now)
-            terminal_records = [json.loads(value) for (value,) in db.execute("SELECT terminal FROM attempts WHERE terminal IS NOT NULL")]
+            terminal_records = [
+                json.loads(value)
+                for (value,) in db.execute("SELECT terminal FROM attempts WHERE terminal IS NOT NULL")
+            ]
             failures = 0
             actual_review_mode = self.review_mode(spec, terminal_records, checker_version)
             comparison_counts = {}
@@ -236,10 +239,9 @@ class Records:
                     arm = "solo"
                 else:
                     continue
-                comparison_counts[(sample_key, identity, arm)] = comparison_counts.get(
-                    (sample_key, identity, arm), 0
-                ) + 1
-            reviewer_tags = {model[0] for model in reviewer_identity[0]}
+                comparison_counts[(sample_key, identity, arm)] = (
+                    comparison_counts.get((sample_key, identity, arm), 0) + 1
+                )
 
             def sample_complete(sample_key, identity):
                 return (
@@ -526,7 +528,9 @@ class Records:
             )
             record["written_grade"] = f"{outcome}: {reason}. {claim}"
         else:
-            record["written_grade"] = f"{outcome}: {reason}. The run stopped at {reason}; inspect the recorded inputs and trace before retrying."
+            record["written_grade"] = (
+                f"{outcome}: {reason}. The run stopped at {reason}; inspect the recorded inputs and trace before retrying."
+            )
         record["report"] = summary(record)
         with self.connect() as db:
             db.execute(
@@ -552,12 +556,25 @@ class Records:
         from .review import CALIBRATION_FIXTURES
 
         required = {
-            "rung", "arm", "builder_models", "builder_profile", "reviewer_models",
-            "reviewer_profile", "review_mode", "task_identity", "checker", "skills", "tools",
+            "rung",
+            "arm",
+            "builder_models",
+            "builder_profile",
+            "reviewer_models",
+            "reviewer_profile",
+            "review_mode",
+            "task_identity",
+            "checker",
+            "skills",
+            "tools",
         }
         if set(cohort) != required or cohort["arm"] != "full" or cohort["review_mode"] != "full":
             raise ValueError("sign-off requires a complete full-process comparison cohort")
-        if not isinstance(confirmed_catches, int) or isinstance(confirmed_catches, bool) or not 0 <= confirmed_catches <= 6:
+        if (
+            not isinstance(confirmed_catches, int)
+            or isinstance(confirmed_catches, bool)
+            or not 0 <= confirmed_catches <= 6
+        ):
             raise ValueError("confirmed catches must be between zero and six")
         if signed_by != "lab":
             raise ValueError("calibration sign-off must be recorded by lab")
@@ -619,16 +636,13 @@ class Records:
             "tools": digest(["read", "write"]),
         }
         missed_bar = any(
-            row["cohort"] == expected
-            and row["status"] == "missed"
-            for row in score(
-                self.terminal() if records is None else records, self.calibration_signoffs()
-            )["reviewer_models"]
+            row["cohort"] == expected and row["status"] == "missed"
+            for row in score(self.terminal() if records is None else records, self.calibration_signoffs())[
+                "reviewer_models"
+            ]
         )
         return (
-            "solo_fallback"
-            if not self.reviewer_calibrated(spec, checker_version) or missed_bar
-            else "full"
+            "solo_fallback" if not self.reviewer_calibrated(spec, checker_version) or missed_bar else "full"
         )
 
     def correct(self, attempt_id, correction):

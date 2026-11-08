@@ -27,8 +27,19 @@ def task_identity(brief, parent_bundle_hash):
     return digest({"brief": brief, "parent_bundle_hash": parent_bundle_hash})
 
 
-def _cohort_key(*, rung, arm, builder_models, builder_profile, reviewer_models, reviewer_profile,
-                review_mode, task_identity, checker, skills):
+def _cohort_key(
+    *,
+    rung,
+    arm,
+    builder_models,
+    builder_profile,
+    reviewer_models,
+    reviewer_profile,
+    review_mode,
+    task_identity,
+    checker,
+    skills,
+):
     return {
         "rung": rung,
         "arm": arm,
@@ -52,7 +63,8 @@ def cohort_key(record):
         builder_models=record["model_and_profile"]["models"],
         builder_profile=record["model_and_profile"]["configuration_hash"],
         reviewer_models=review.get("reviewer_models") or review.get("comparison_reviewer_models"),
-        reviewer_profile=review.get("reviewer_profile_hash") or review.get("comparison_reviewer_profile_hash"),
+        reviewer_profile=review.get("reviewer_profile_hash")
+        or review.get("comparison_reviewer_profile_hash"),
         review_mode=review.get("mode", {}).get("mode", "unrecorded"),
         task_identity=record["brief_and_inputs"].get("task_identity"),
         checker=record["checker"].get("version"),
@@ -90,12 +102,33 @@ def cohort_key_for_spec(spec, checker, review_mode, arm=None):
 def comparison_sample_key(key):
     return tuple(
         (field, key[field])
-        for field in ("rung", "builder_models", "builder_profile", "task_identity", "checker", "skills", "tools")
+        for field in (
+            "rung",
+            "builder_models",
+            "builder_profile",
+            "task_identity",
+            "checker",
+            "skills",
+            "tools",
+        )
     )
 
 
 def _baseline_key(key):
-    return {k: key[k] for k in ("rung", "builder_models", "builder_profile", "checker", "skills", "tools", "task_identity", "reviewer_models", "reviewer_profile")}
+    return {
+        k: key[k]
+        for k in (
+            "rung",
+            "builder_models",
+            "builder_profile",
+            "checker",
+            "skills",
+            "tools",
+            "task_identity",
+            "reviewer_models",
+            "reviewer_profile",
+        )
+    }
 
 
 def _cohort(key, records):
@@ -163,13 +196,26 @@ def score(records, calibration_signoffs=()):
             None,
         )
         automatic_calibration = calibrations.get((full["reviewer_profile"], full["reviewer_models"]))
-        signoff = signoffs.get(digest({
-            key: full[key]
-            for key in (
-                "rung", "arm", "builder_models", "builder_profile", "reviewer_models",
-                "reviewer_profile", "review_mode", "task_identity", "checker", "skills", "tools",
+        signoff = signoffs.get(
+            digest(
+                {
+                    key: full[key]
+                    for key in (
+                        "rung",
+                        "arm",
+                        "builder_models",
+                        "builder_profile",
+                        "reviewer_models",
+                        "reviewer_profile",
+                        "review_mode",
+                        "task_identity",
+                        "checker",
+                        "skills",
+                        "tools",
+                    )
+                }
             )
-        }))
+        )
         enough = bool(solo and full["decided"] >= MIN_ATTEMPTS and solo["decided"] >= MIN_ATTEMPTS)
         uplift = (full["pass_rate"] - solo["pass_rate"]) * 100 if enough else None
         uplift_met = (
@@ -195,8 +241,17 @@ def score(records, calibration_signoffs=()):
                 "cohort": {
                     key: full[key]
                     for key in (
-                        "rung", "arm", "builder_models", "builder_profile", "reviewer_models",
-                        "reviewer_profile", "review_mode", "task_identity", "checker", "skills", "tools",
+                        "rung",
+                        "arm",
+                        "builder_models",
+                        "builder_profile",
+                        "reviewer_models",
+                        "reviewer_profile",
+                        "review_mode",
+                        "task_identity",
+                        "checker",
+                        "skills",
+                        "tools",
                     )
                 },
                 "rung": full["rung"],
@@ -227,8 +282,10 @@ def score(records, calibration_signoffs=()):
         "cohorts": cohorts,
         "calibrations": [
             {
-                "reviewer_profile": k[0], "reviewer_models": k[1],
-                "label": "automatic_word_match_not_a_trust_decision", **v,
+                "reviewer_profile": k[0],
+                "reviewer_models": k[1],
+                "label": "automatic_word_match_not_a_trust_decision",
+                **v,
             }
             for k, v in calibrations.items()
         ],

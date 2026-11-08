@@ -15,10 +15,56 @@ from pathlib import Path
 from .contracts import Spec, digest
 from .gates import EASTERN, Stop, night_key
 from .reports import summary
+from .scoring import cohort_key, cohort_key_for_spec, comparison_sample_key, task_identity
 
 
 def encode(value):
     return json.dumps(value, sort_keys=True, allow_nan=False, default=lambda x: x.isoformat())
+
+
+NIGHT_ATTEMPTS = 3  # D12, 2026-11-05: "Approve, several nightly".
+COMPARISON_REVIEWER_TAGS = {"qwen3.6:35b", "qwen3.8:27b-dflash2-nvfp4-64k"}
+
+
+def inputs_key(spec):
+    """Work inputs without identity, approval or window: equal keys repeat work."""
+    values = asdict(spec)
+    for key in ("attempt_id", "parent_attempt", "approval", "admission_reference"):
+        values.pop(key)
+    for key in ("window_start", "window_end"):
+        values.pop(key)
+    return digest(values)
+
+
+def builder_request_key(spec):
+    """What fixes a review attempt's first builder request: models, settings, brief, feedback.
+
+    Paired arms on one task share it unless a recorded seed or other setting
+    differs. Two such attempts in one night would send the same request twice.
+    """
+    review = spec.review
+    if review is None or review.arm == "calibration":
+        return None
+    return digest([spec.models, spec.effective_settings, spec.brief, spec.previous_errors])
+
+
+def review_start(spec):
+    review = spec.review
+    return {
+        "arm": review.arm,
+        "reviewer_profile_hash": review.reviewer_profile_hash,
+        "reviewer_models": review.reviewer_models,
+        "comparison_reviewer_profile_hash": review.comparison_reviewer_profile_hash,
+        "comparison_reviewer_models": review.comparison_reviewer_models,
+        "allowances": {
+            "builder": {"limit": review.builder_requests, "used": 0},
+            "reviewer": {"limit": review.reviewer_requests, "used": 0},
+        },
+        "shared_elapsed_limit_seconds": spec.limits.elapsed_seconds,
+        "rounds": [],
+        "calibration": None,
+        "stop": None,
+    }
 
 
 def times(now):
@@ -45,6 +91,8 @@ class Records:
                     key TEXT PRIMARY KEY, id TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS corrections (
                     seq INTEGER PRIMARY KEY, id TEXT NOT NULL, correction TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS calibration_signoffs (
+                    seq INTEGER PRIMARY KEY AUTOINCREMENT, cohort_key TEXT NOT NULL, signoff TEXT NOT NULL);
                 CREATE TRIGGER IF NOT EXISTS start_immutable BEFORE UPDATE OF start ON attempts
                     BEGIN SELECT RAISE(ABORT, 'start is immutable'); END;
                 CREATE TRIGGER IF NOT EXISTS closed_immutable BEFORE UPDATE ON attempts
@@ -63,6 +111,12 @@ class Records:
                     BEGIN SELECT RAISE(ABORT, 'corrections are append only'); END;
                 CREATE TRIGGER IF NOT EXISTS correction_no_delete BEFORE DELETE ON corrections
                     BEGIN SELECT RAISE(ABORT, 'corrections are append only'); END;
+            """)
+            db.executescript("""
+                CREATE TRIGGER IF NOT EXISTS signoff_immutable BEFORE UPDATE ON calibration_signoffs
+                    BEGIN SELECT RAISE(ABORT, 'calibration sign-offs are immutable'); END;
+                CREATE TRIGGER IF NOT EXISTS signoff_no_delete BEFORE DELETE ON calibration_signoffs
+                    BEGIN SELECT RAISE(ABORT, 'calibration sign-offs are append only'); END;
             """)
         os.chmod(self.db, 0o600)
 
@@ -99,7 +153,9 @@ class Records:
                 "mode": spec.mode,
                 "rung": spec.rung,
                 "theme": spec.theme,
-                "scored": spec.rung > 0,
+                # Solo baselines and reviewer calibration are comparisons, not
+                # scored attempts; they never spend a rung failure.
+                "scored": spec.rung > 0 and (spec.review is None or spec.review.arm == "full"),
             },
             "approval": {
                 "day": asdict(spec.approval) if spec.approval else None,
@@ -136,12 +192,16 @@ class Records:
             "brief_and_inputs": {
                 "brief": spec.brief,
                 "brief_hash": digest(spec.brief),
+                "task_identity": task_identity(spec.brief, spec.parent_bundle_hash),
                 "parent_bundle_hash": spec.parent_bundle_hash,
                 "shelf_manifest": spec.shelf_manifest,
                 "skill_hashes": spec.skill_hashes,
                 "previous_errors": spec.previous_errors,
+                "inputs_key": inputs_key(spec),
+                "builder_request_key": builder_request_key(spec),
             },
             "checker": {"version": None, "setup": "not_run", "checks": {}, "verdict": "not_run"},
+            "review": None if spec.review is None else review_start(spec),
             "outcome": None,
             "written_grade": None,
             "log": [],
@@ -149,28 +209,70 @@ class Records:
         with self.connect() as db:
             db.execute("INSERT INTO attempts(id,start) VALUES (?,?)", (spec.attempt_id, encode(record)))
 
-    def reserve(self, spec, now):
+    def reserve(self, spec, now, checker_version=None):
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
             if self._has_unreleased_staged_request(db, spec.attempt_id):
                 raise Stop("upstream_release_unproven", "setup_failure")
             if spec.mode == "night":
-                try:
-                    db.execute(
-                        "INSERT INTO reservations VALUES (?,?)",
-                        ("night:" + night_key(now), spec.attempt_id),
-                    )
-                except sqlite3.IntegrityError:
-                    raise Stop("night_used", "setup_failure") from None
+                self._reserve_night(db, spec, now)
+            terminal_records = [
+                json.loads(value)
+                for (value,) in db.execute("SELECT terminal FROM attempts WHERE terminal IS NOT NULL")
+            ]
             failures = 0
+            actual_review_mode = self.review_mode(spec, terminal_records, checker_version)
+            comparison_counts = {}
+            full_cohort = cohort_key_for_spec(spec, checker_version, "full", arm="full")
+            solo_cohort = cohort_key_for_spec(spec, checker_version, "solo", arm="solo")
+            sample_base = comparison_sample_key(full_cohort)
+            reviewer_identity = (solo_cohort["reviewer_models"], solo_cohort["reviewer_profile"])
+            for record in terminal_records:
+                if record["outcome"]["status"] not in ("passed", "failed"):
+                    continue
+                key = cohort_key(record)
+                sample_key = comparison_sample_key(key)
+                identity = (key["reviewer_models"], key["reviewer_profile"])
+                if key["arm"] == "full" and key["review_mode"] == "full":
+                    arm = "full"
+                elif key["arm"] == "solo" and key["review_mode"] == "solo":
+                    arm = "solo"
+                else:
+                    continue
+                comparison_counts[(sample_key, identity, arm)] = (
+                    comparison_counts.get((sample_key, identity, arm), 0) + 1
+                )
+
+            def sample_complete(sample_key, identity):
+                return (
+                    {model[0] for model in identity[0]}.issubset(COMPARISON_REVIEWER_TAGS)
+                    and comparison_counts.get((sample_key, identity, "full"), 0) >= 10
+                    and comparison_counts.get((sample_key, identity, "solo"), 0) >= 10
+                )
+
+            comparison_complete = sample_complete(sample_base, reviewer_identity)
             failed_retries = []
-            for (value,) in db.execute("SELECT terminal FROM attempts WHERE terminal IS NOT NULL"):
-                record = json.loads(value)
+            for record in terminal_records:
                 if record["outcome"]["kind"] == "upstream_release_unproven" and not self._has_release_receipt(
                     record["log"]
                 ):
                     raise Stop("upstream_release_unproven", "setup_failure")
-                if record["identity"]["rung"] == spec.rung and record["outcome"]["counts_as_failure"]:
+                review_data = record.get("review") or {}
+                record_key = cohort_key(record)
+                comparison_arm = review_data.get("arm") == "solo" or (
+                    review_data.get("arm") == "full" and review_data.get("mode", {}).get("mode") == "full"
+                )
+                if (
+                    record["identity"]["rung"] == spec.rung
+                    and record["outcome"]["counts_as_failure"]
+                    and (
+                        not comparison_arm
+                        or sample_complete(
+                            comparison_sample_key(record_key),
+                            (record_key["reviewer_models"], record_key["reviewer_profile"]),
+                        )
+                    )
+                ):
                     failures += 1
                 if (
                     spec.mode == "night"
@@ -183,7 +285,10 @@ class Records:
                 previous_errors = previous["brief_and_inputs"].get("previous_errors", [])
                 if not spec.previous_errors or list(spec.previous_errors) == previous_errors:
                     raise Stop("retry_correction_required", "setup_failure")
-            if spec.rung > 0 and failures >= 3:
+            is_comparison_sample = spec.review is not None and (
+                spec.review.arm == "solo" or actual_review_mode == "full"
+            )
+            if spec.rung > 0 and failures >= 3 and (comparison_complete or not is_comparison_sample):
                 raise Stop("rung_paused", "setup_failure")
             if spec.mode == "day":
                 keys = ["approval:" + spec.approval.reference]
@@ -191,15 +296,85 @@ class Records:
                     db.execute("INSERT INTO reservations VALUES (?,?)", (keys[0], spec.attempt_id))
                 except sqlite3.IntegrityError:
                     raise Stop("approval_used", "setup_failure") from None
+        return actual_review_mode
 
-    def reserve_request(self, spec, now, prompt):
+    def _reserve_night(self, db, spec, now):
+        """Up to NIGHT_ATTEMPTS sequential attempts per Eastern night (D12).
+
+        Attempts never overlap: another attempt whose supervisor still holds
+        its lock refuses this one. Each slot is consumed by any started
+        attempt, including crashes. Identical work inputs cannot repeat
+        within a night (R19); arms and recorded seeds are part of those inputs.
+        Review arms that would open with the same builder request are refused
+        here too, as a setup failure, instead of failing mid-attempt.
+        """
+        night = night_key(now)
+        rows = db.execute(
+            "SELECT key,id FROM reservations WHERE key LIKE ?", ("night:" + night + "%",)
+        ).fetchall()
+        if len(rows) >= NIGHT_ATTEMPTS:
+            raise Stop("night_used", "setup_failure")
+        used = {attempt for _, attempt in rows}
+        others = [
+            attempt_id
+            for attempt_id, terminal in db.execute(
+                "SELECT id,terminal FROM attempts WHERE id<>?", (spec.attempt_id,)
+            )
+            if terminal is None
+        ]
+        if any(self._supervised(attempt_id) for attempt_id in others):
+            raise Stop("attempt_active", "setup_failure")
+        repeat, opening = inputs_key(spec), builder_request_key(spec)
+        for (value,) in db.execute(
+            "SELECT start FROM attempts WHERE id IN (%s)" % ",".join("?" * len(used)), tuple(used)
+        ):
+            earlier = json.loads(value)["brief_and_inputs"]
+            if earlier.get("inputs_key") == repeat or (
+                opening is not None and earlier.get("builder_request_key") == opening
+            ):
+                raise Stop("night_repeat", "setup_failure")
+        for slot in range(1, NIGHT_ATTEMPTS + 1):
+            try:
+                db.execute(
+                    "INSERT INTO reservations VALUES (?,?)", (f"night:{night}:{slot}", spec.attempt_id)
+                )
+                return slot
+            except sqlite3.IntegrityError:
+                continue
+        raise Stop("night_used", "setup_failure")
+
+    def _supervised(self, attempt_id):
+        path = self.root / (digest(attempt_id) + ".lock")
+        try:
+            fd = os.open(path, os.O_RDWR)
+        except FileNotFoundError:
+            return False
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+        else:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+            return False
+        finally:
+            os.close(fd)
+
+    def reserve_request(self, spec, now, prompt, role="builder"):
         # Night fingerprint persists across crashes and unscored practice attempts.
+        # It hashes the effective request: role, resolved model and applied
+        # settings (such as a recorded seed) plus the exact prompt.
         scope = night_key(now) if spec.mode == "night" else spec.attempt_id
-        key = "request:" + digest([scope, prompt])
+        models = spec.models
+        if role == "reviewer":
+            models = (spec.review.reviewer_profile_hash, spec.review.reviewer_models)
+        key = "request:" + digest([scope, role, models, spec.effective_settings, prompt])
+        legacy_key = "request:" + digest([scope, prompt])
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
             if self._has_unreleased_staged_request(db, spec.attempt_id):
                 raise Stop("upstream_release_unproven", "setup_failure")
+            if db.execute("SELECT 1 FROM reservations WHERE key=?", (legacy_key,)).fetchone():
+                raise Stop("duplicate_request")
             try:
                 db.execute("INSERT INTO reservations VALUES (?,?)", (key, spec.attempt_id))
             except sqlite3.IntegrityError:
@@ -276,6 +451,18 @@ class Records:
                     resources["peak_" + key] = max(resources["peak_" + key], data[key])
             elif kind in ("request", "tool"):
                 record["resources"]["requests" if kind == "request" else "tool_calls"] += 1
+                if kind == "request" and record.get("review") and data.get("role"):
+                    record["review"]["allowances"][data["role"]]["used"] += 1
+            elif kind == "review_round" and record.get("review"):
+                record["review"]["rounds"].append(data)
+            elif kind == "review_note" and record.get("review") and record["review"]["rounds"]:
+                record["review"]["rounds"][-1]["reviewer"] = data
+            elif kind == "review_calibration" and record.get("review"):
+                record["review"]["calibration"] = data
+            elif kind == "review_mode" and record.get("review"):
+                record["review"]["mode"] = data
+            elif kind == "review_stop" and record.get("review"):
+                record["review"]["stop"] = data
             elif kind == "checker":
                 record["checker"] = data
                 if data.get("version") == "p3-deterministic-v1":
@@ -311,6 +498,8 @@ class Records:
                 "elapsed_limit",
                 "request_timeout",
                 "request_limit",
+                "builder_request_limit",
+                "reviewer_request_limit",
                 "tool_timeout",
                 "tool_limit",
                 "reply_limit",
@@ -323,21 +512,138 @@ class Records:
             },
             "counts_as_failure": outcome == "failed" and record["identity"]["scored"],
         }
-        record["written_grade"] = f"{outcome}: {reason}. " + (
-            (
+        calibration = (record.get("review") or {}).get("calibration")
+        if calibration:
+            result = "passed" if calibration["passed"] else "missed"
+            record["written_grade"] = (
+                f"reviewer calibration automatic score: caught {calibration['caught']} of {calibration['of']}; "
+                f"automatic screen threshold {calibration['bar']}, {result}. "
+                "This is not a trust decision. Browser checks were not run."
+            )
+        elif outcome == "passed":
+            claim = (
                 "The deterministic browser checks passed; see the private checker round."
                 if record["checker"]["version"] == "p3-deterministic-v1"
                 else "The deterministic P1 service checks passed; no page was built or judged."
             )
-            if outcome == "passed"
-            else f"The run stopped at {reason}; inspect the recorded inputs and trace before retrying."
-        )
+            record["written_grade"] = f"{outcome}: {reason}. {claim}"
+        else:
+            record["written_grade"] = (
+                f"{outcome}: {reason}. The run stopped at {reason}; inspect the recorded inputs and trace before retrying."
+            )
         record["report"] = summary(record)
         with self.connect() as db:
             db.execute(
                 "UPDATE attempts SET terminal=? WHERE id=? AND terminal IS NULL", (encode(record), attempt_id)
             )
         return self.read(attempt_id)
+
+    def terminal(self):
+        """Every closed record, oldest first, for scoring and reports."""
+        with self.connect() as db:
+            rows = db.execute("SELECT terminal FROM attempts WHERE terminal IS NOT NULL ORDER BY rowid")
+            return [json.loads(value) for (value,) in rows]
+
+    def calibration_signoffs(self):
+        with self.connect() as db:
+            return [
+                json.loads(value)
+                for (value,) in db.execute("SELECT signoff FROM calibration_signoffs ORDER BY rowid")
+            ]
+
+    def sign_off_calibration(self, cohort, confirmed_catches, *, signed_by="lab", signed_at=None):
+        """Record the lab's durable calibration decision for a full comparison cohort."""
+        from .review import CALIBRATION_FIXTURES
+
+        required = {
+            "rung",
+            "arm",
+            "builder_models",
+            "builder_profile",
+            "reviewer_models",
+            "reviewer_profile",
+            "review_mode",
+            "task_identity",
+            "checker",
+            "skills",
+            "tools",
+        }
+        if set(cohort) != required or cohort["arm"] != "full" or cohort["review_mode"] != "full":
+            raise ValueError("sign-off requires a complete full-process comparison cohort")
+        if (
+            not isinstance(confirmed_catches, int)
+            or isinstance(confirmed_catches, bool)
+            or not 0 <= confirmed_catches <= 6
+        ):
+            raise ValueError("confirmed catches must be between zero and six")
+        if signed_by != "lab":
+            raise ValueError("calibration sign-off must be recorded by lab")
+        signed_at = signed_at or datetime.now(timezone.utc)
+        if isinstance(signed_at, datetime):
+            timestamp = signed_at
+        else:
+            timestamp = datetime.fromisoformat(signed_at)
+        if timestamp.utcoffset() is None:
+            raise ValueError("sign-off time must include a timezone")
+        signed_at = timestamp.astimezone(timezone.utc).isoformat()
+        cohort = dict(cohort)
+        signoff = {
+            "cohort": cohort,
+            "reviewer_models": cohort["reviewer_models"],
+            "reviewer_profile": cohort["reviewer_profile"],
+            "fixtures": sorted(CALIBRATION_FIXTURES),
+            "confirmed_catches": confirmed_catches,
+            "signed_by": signed_by,
+            "signed_at": signed_at,
+        }
+        with self.connect() as db:
+            db.execute(
+                "INSERT INTO calibration_signoffs(cohort_key,signoff) VALUES (?,?)",
+                (digest(cohort), encode(signoff)),
+            )
+        return signoff
+
+    def reviewer_calibrated(self, spec, checker_version):
+        """Only a cohort-specific lab sign-off enables screenshot trust."""
+        review = spec.review
+        if review is None or review.arm not in ("full", "calibration"):
+            return False
+        cohort = cohort_key_for_spec(spec, checker_version, "full", arm="full")
+        key = digest(cohort)
+        latest = next(
+            (row for row in reversed(self.calibration_signoffs()) if digest(row["cohort"]) == key),
+            None,
+        )
+        return bool(latest and latest["signed_by"] == "lab" and latest["confirmed_catches"] >= 5)
+
+    def review_mode(self, spec, records=None, checker_version=None):
+        review = spec.review
+        if review is None or review.arm != "full":
+            return review.arm if review else "fixed"
+        from .scoring import score
+
+        expected = {
+            "rung": spec.rung,
+            "arm": "full",
+            "builder_models": tuple(tuple(model) for model in spec.models),
+            "builder_profile": spec.profile_hash,
+            "reviewer_models": tuple(tuple(model) for model in review.reviewer_models),
+            "reviewer_profile": review.reviewer_profile_hash,
+            "review_mode": "full",
+            "task_identity": task_identity(spec.brief, spec.parent_bundle_hash),
+            "checker": checker_version,
+            "skills": digest(spec.skill_hashes),
+            "tools": digest(["read", "write"]),
+        }
+        missed_bar = any(
+            row["cohort"] == expected and row["status"] == "missed"
+            for row in score(self.terminal() if records is None else records, self.calibration_signoffs())[
+                "reviewer_models"
+            ]
+        )
+        return (
+            "solo_fallback" if not self.reviewer_calibrated(spec, checker_version) or missed_bar else "full"
+        )
 
     def correct(self, attempt_id, correction):
         self.read(attempt_id)

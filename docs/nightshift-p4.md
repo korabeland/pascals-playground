@@ -15,9 +15,16 @@ A captain approval binds the rung, brief, model digests, profile, limits and oth
 work inputs through `rung_binding(spec)`. It excludes retry feedback and the
 nightly window, so an unchanged approved rung can be retried on a later night
 without another per-run approval. Changed work inputs invalidate the approval.
-The runner's private transactional reservation permits one attempt per Eastern
-night, including rung zero and failed or interrupted attempts. Setup failures
-before reservation do not consume an attempt. After any failed attempt at a
+The runner's private transactional reservation permits up to three sequential
+attempts per Eastern night (captain decision of 2026-11-05, "Approve, several
+nightly"), including rung zero and failed or interrupted attempts. Each slot is
+spent by any started attempt. An attempt is refused while another attempt's
+supervisor is still running, so attempts never overlap. Identical work inputs
+cannot repeat within a night, and review arms that would open with the same
+builder request need a distinct recorded seed or other input. Setup failures
+before reservation do not consume an attempt. Each attempt keeps the 120-minute
+night cap, and the tenant still refuses work while captain work is pending or
+active. After any failed attempt at a
 rung, a night retry of that rung needs non-empty `previous_errors` that differ
 from the last failed attempt, whether that attempt ran by day or night. Repeating
 the same inputs is refused. A Nightshift retry cannot bypass the reservation.

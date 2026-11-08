@@ -60,6 +60,7 @@ def runner_evidence(record):
                 ):
                     failures.append("swap growth")
         pending = {}
+        roles = {}
         tool_started = None
         requests = tools = 0
         for event in log:
@@ -67,9 +68,15 @@ def runner_evidence(record):
             timestamp = datetime.fromisoformat(event["time"]["utc"]) if "time" in event else None
             if kind == "request":
                 requests += 1
-                pending[data["id"]] = timestamp
+                role = data.get("role", "builder")
+                pending[data["id"]] = (timestamp, role)
+                roles[data["id"]] = role
             elif kind == "reply":
-                start = pending.pop(data["request_id"], None)
+                role = roles.get(data["request_id"], "builder")
+                request = pending.pop(data["request_id"], None)
+                if role == "reviewer":
+                    continue
+                start, _ = request if request else (None, role)
                 if (
                     start is None
                     or timestamp is None
@@ -78,6 +85,9 @@ def runner_evidence(record):
                     or not 0 <= data["tokens"] <= limits["reply_tokens"]
                 ):
                     failures.append("reply/deadline/cutoff")
+            elif kind == "request_released":
+                if data.get("request_ack") is True:
+                    pending.pop(data["request_id"], None)
             elif kind == "tool":
                 tools += 1
                 tool_started = timestamp
@@ -362,7 +372,17 @@ class BrowserChecker:
         if not self.ready:
             raise RuntimeError("browser/WebGL preflight has not passed before attempt")
         record = self.records.read(self.attempt_id)
-        cut_off = any(e["kind"] == "reply" and e["data"].get("cut_off") for e in record["log"])
+        roles = {
+            event["data"]["id"]: event["data"].get("role", "builder")
+            for event in record["log"]
+            if event["kind"] == "request"
+        }
+        cut_off = any(
+            event["kind"] == "reply"
+            and event["data"].get("cut_off")
+            and roles.get(event["data"]["request_id"], "builder") != "reviewer"
+            for event in record["log"]
+        )
         result = self._run(cut_off=cut_off)
         if result["status"] == "setup_failure":
             raise RuntimeError("browser setup failure: " + ", ".join(result["findings"]))
@@ -376,6 +396,23 @@ class BrowserChecker:
         if not self.ready:
             raise RuntimeError("calibration requires known-good readiness")
         return self._run(calibration_rule=rule, cut_off=cut_off, calibration_timeout=timeout)
+
+    def details(self):
+        """Measured evidence per check from the last round, for the P4R stuck rule."""
+        result = self.last_result or {}
+        details = dict(result.get("checks", {}))
+        for name, check in details.items():
+            if isinstance(check, dict) and check.get("passed") is False:
+                details[name] = {
+                    **check,
+                    "errors": result.get("errors", []),
+                    "diagnostic": result.get("diagnostic"),
+                }
+        if result.get("status") != "passed" and not any(
+            not check.get("passed") for check in details.values()
+        ):
+            details["checker.execution_complete"] = result.get("diagnostic")
+        return details
 
     def bind_emit(self, emit):
         self.emit = emit

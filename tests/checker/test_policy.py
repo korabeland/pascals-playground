@@ -24,6 +24,37 @@ def finish(tools, action):
     pytest.fail("bounded file tool did not return")
 
 
+def test_checker_details__incomplete_execution_retains_diagnostic():
+    checker = object.__new__(BrowserChecker)
+    checker.last_result = {
+        "status": "failed",
+        "checks": {"C5.visible": {"passed": True}},
+        "diagnostic": "candidate state unavailable",
+    }
+
+    assert checker.details() == {
+        "C5.visible": {"passed": True},
+        "checker.execution_complete": "candidate state unavailable",
+    }
+
+
+def test_checker_details__failed_check_retains_round_errors_and_diagnostic():
+    checker = object.__new__(BrowserChecker)
+    errors = [{"kind": "timer", "text": "advance failed"}]
+    checker.last_result = {
+        "status": "failed",
+        "checks": {"C7.native_timers": {"passed": False}},
+        "errors": errors,
+        "diagnostic": "timer replay failed",
+    }
+
+    assert checker.details()["C7.native_timers"] == {
+        "passed": False,
+        "errors": errors,
+        "diagnostic": "timer replay failed",
+    }
+
+
 def test_shelf__approved_bytes__only_eight_compact_instructions_and_pinned_three():
     shelf = Shelf()
     assert len(shelf.hashes()) == 8
@@ -117,6 +148,95 @@ def test_limits__healthy_swap_decrease__passes(rig):
     trace[0]["swap_gib"] = 1.0
     trace[-1]["swap_gib"] = 0.4
     assert runner_evidence(record)["passed"]
+
+
+def test_reviewer__released_request_is_reconciled_without_refunding_request(rig):
+    record = rig()
+    now = record["time"]["start"]
+    stamp = {"time": now, "elapsed_seconds": 0}
+    record["log"] += [
+        {"kind": "request", "data": {"id": "reviewer:1", "role": "reviewer"}, **stamp},
+        {"kind": "request_released", "data": {"request_id": "reviewer:1", "request_ack": True}, **stamp},
+    ]
+    record["resources"]["requests"] += 1
+    assert runner_evidence(record)["passed"]
+    assert record["resources"]["requests"] == 1
+
+
+def test_reviewer__cutoff_reply_does_not_fail_checker_evidence(rig):
+    record = rig()
+    now = record["time"]["start"]
+    record["log"] += [
+        {
+            "kind": "request",
+            "data": {"id": "reviewer:1", "role": "reviewer"},
+            "time": now,
+            "elapsed_seconds": 0,
+        },
+        {
+            "kind": "reply",
+            "data": {"request_id": "reviewer:1", "cut_off": True, "tokens": 1},
+            "time": now,
+            "elapsed_seconds": 0,
+        },
+    ]
+    record["resources"]["requests"] += 1
+    assert runner_evidence(record)["passed"]
+
+
+def test_reviewer__deadline_reply_does_not_fail_checker_evidence(rig):
+    from datetime import datetime, timedelta
+
+    record = rig(actions=(Request("valid builder request"),))
+    start = datetime.fromisoformat(record["time"]["start"]["utc"])
+    deadline = start + timedelta(seconds=record["resources"]["limits"]["request_seconds"])
+    record["log"] += [
+        {
+            "kind": "request",
+            "data": {"id": "reviewer:late", "role": "reviewer"},
+            "time": record["time"]["start"],
+            "elapsed_seconds": 0,
+        },
+        {
+            "kind": "reply",
+            "data": {"request_id": "reviewer:late", "cut_off": True, "tokens": 10_000},
+            "time": {"utc": deadline.isoformat()},
+            "elapsed_seconds": record["resources"]["limits"]["request_seconds"],
+        },
+        {
+            "kind": "request_released",
+            "data": {"request_id": "reviewer:late", "request_ack": True},
+            "time": {"utc": deadline.isoformat()},
+            "elapsed_seconds": record["resources"]["limits"]["request_seconds"],
+        },
+    ]
+    record["resources"]["requests"] += 1
+    assert runner_evidence(record)["passed"]
+
+
+def test_browser_checker__reviewer_cutoff_is_not_a_page_cutoff(tmp_path):
+    events = [
+        {"kind": "request", "data": {"id": "reviewer:1", "role": "reviewer"}},
+        {"kind": "reply", "data": {"request_id": "reviewer:1", "cut_off": True}},
+    ]
+    checker = BrowserChecker(
+        host={"node": "node"},
+        bundle=tmp_path / "candidate",
+        records=type("RecordsView", (), {"read": lambda self, attempt_id: {"log": events}})(),
+        attempt_id="reviewer-cutoff",
+        rung=1,
+    )
+    checker.ready = True
+    received = []
+    checker._run = lambda **kwargs: (
+        received.append(kwargs)
+        or {
+            "status": "passed",
+            "checks": {"C1": {"passed": True}},
+        }
+    )
+    assert checker.check()["checker_complete"] is True
+    assert received == [{"cut_off": False}]
 
 
 def test_checker__no_host__setup_failure_not_pass_or_failure_charge(rig, tmp_path):

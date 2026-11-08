@@ -6,9 +6,10 @@ from datetime import timedelta
 
 import pytest
 
-from playground.contracts import Approval, Limits, Spec
+from playground.contracts import Approval, Limits, Review, Spec, digest
 from playground.records import Records
-from playground.gates import Stop
+from playground.gates import Stop, night_key
+from playground.reports import summary
 
 
 def spec(now, name="abandoned"):
@@ -26,6 +27,35 @@ def spec(now, name="abandoned"):
         Limits(),
         admission_reference="fake-night",
     )
+
+
+def comparison_spec(now, name, arm, reviewer, reviewer_profile="reviewer-profile"):
+    profile = reviewer_profile
+    review = (
+        Review("full", reviewer_requests=20, reviewer_profile_hash=profile, reviewer_models=reviewer)
+        if arm == "full"
+        else Review(
+            "solo",
+            builder_requests=60,
+            reviewer_requests=0,
+            comparison_reviewer_profile_hash=profile,
+            comparison_reviewer_models=reviewer,
+        )
+    )
+    value = replace(
+        spec(now, name),
+        mode="day",
+        review=review,
+        approval=Approval("approval-" + name, now, "captain", "binding"),
+    )
+    return value
+
+
+def add_comparison_record(store, value, now, status):
+    store.start(value, now)
+    store.event(value.attempt_id, "checker", {"version": "comparison-checker"})
+    store.event(value.attempt_id, "review_mode", {"mode": value.review.arm})
+    store.finish(value.attempt_id, now, status, "synthetic_result")
 
 
 def leave_incomplete(store, now):
@@ -91,6 +121,40 @@ def test_record__inside_repository_or_symlink__refuses_private_content(tmp_path)
         Records(link / "records", repository)
 
 
+def test_fresh_records__calibration_signoffs_are_append_only_history(rig):
+    with rig.store.connect() as db:
+        columns = {row[1]: row for row in db.execute("PRAGMA table_info(calibration_signoffs)")}
+        assert columns["seq"][5] == 1
+        assert columns["cohort_key"][5] == 0
+        db.execute(
+            "INSERT INTO calibration_signoffs(cohort_key, signoff) VALUES (?, ?)",
+            ("same-cohort", "first"),
+        )
+        db.execute(
+            "INSERT INTO calibration_signoffs(cohort_key, signoff) VALUES (?, ?)",
+            ("same-cohort", "corrected"),
+        )
+        assert [row[0] for row in db.execute("SELECT signoff FROM calibration_signoffs ORDER BY seq")] == [
+            "first",
+            "corrected",
+        ]
+        with pytest.raises(sqlite3.IntegrityError, match="immutable"):
+            db.execute("UPDATE calibration_signoffs SET signoff='rewritten' WHERE seq=1")
+        with pytest.raises(sqlite3.IntegrityError, match="append only"):
+            db.execute("DELETE FROM calibration_signoffs WHERE seq=1")
+
+
+@pytest.mark.parametrize("reason", ["builder_request_limit", "reviewer_request_limit"])
+def test_finalizer__role_allowance_stops_are_resource_aborts(rig, reason):
+    value = spec(rig.now, "role-limit-" + reason)
+    rig.store.start(value, rig.now)
+
+    record = rig.store.finish(value.attempt_id, rig.now, "failed", reason)
+
+    assert record["outcome"]["resource_abort"] is True
+    assert summary(record)["outcome"] == record["outcome"]
+
+
 def test_approval__restart_with_same_reference__requires_fresh_approval(rig):
     first = spec(rig.now, "first")
     first = replace(first, mode="day", approval=Approval("one-approval", rig.now, "captain", "binding"))
@@ -139,7 +203,7 @@ def test_night_retry__same_rung_history__requires_new_correction(rig, tmp_path, 
         rig.store.reserve(repeated, retry_at)
 
 
-def test_night_retry__same_night_reservation_precedes_correction(rig):
+def test_night_retry__identical_same_night_restart__refused_before_correction(rig):
     first = spec(rig.now, "failed-night")
     first = replace(first, approval=Approval("rung-approval", rig.now, "captain", "rung-binding"))
     rig.store.start(first, rig.now)
@@ -148,8 +212,195 @@ def test_night_retry__same_night_reservation_precedes_correction(rig):
 
     repeated = replace(first, attempt_id="same-night-restart")
     rig.store.start(repeated, rig.now)
-    with pytest.raises(Stop, match="night_used"):
+    with pytest.raises(Stop, match="night_repeat"):
         rig.store.reserve(repeated, rig.now)
+
+
+def test_night_slots__three_corrected_attempts__fourth_refused(rig):
+    """D12: about three sequential attempts per night; a fourth is refused."""
+    base = replace(spec(rig.now), approval=Approval("rung-approval", rig.now, "captain", "rung-binding"))
+    for n in range(1, 5):
+        attempt = replace(base, attempt_id=f"night-{n}", previous_errors=(f"correction {n}",))
+        rig.store.start(attempt, rig.now)
+        if n == 4:
+            with pytest.raises(Stop, match="night_used"):
+                rig.store.reserve(attempt, rig.now)
+        else:
+            rig.store.reserve(attempt, rig.now)
+            rig.store.finish(attempt.attempt_id, rig.now, "passed", "code_checks_passed")
+    next_night = rig.now + timedelta(days=1)
+    later = replace(base, attempt_id="next-night", previous_errors=("correction 5",))
+    rig.store.start(later, next_night)
+    rig.store.reserve(later, next_night)
+
+
+def test_night_slots__legacy_reservation_counts_toward_limit(rig):
+    legacy = spec(rig.now, "legacy-night-attempt")
+    rig.store.start(legacy, rig.now)
+    with rig.store.connect() as db:
+        db.execute(
+            "INSERT INTO reservations VALUES (?,?)",
+            (f"night:{night_key(rig.now)}", legacy.attempt_id),
+        )
+    rig.store.finish(legacy.attempt_id, rig.now, "passed", "code_checks_passed")
+
+    for n in range(2, 5):
+        attempt = replace(
+            legacy,
+            attempt_id=f"after-legacy-{n}",
+            previous_errors=(f"correction {n}",),
+        )
+        rig.store.start(attempt, rig.now)
+        if n == 4:
+            with pytest.raises(Stop, match="night_used"):
+                rig.store.reserve(attempt, rig.now)
+        else:
+            rig.store.reserve(attempt, rig.now)
+            rig.store.finish(attempt.attempt_id, rig.now, "passed", "code_checks_passed")
+
+
+def test_comparison_sample__captain_aborts_do_not_complete_sample(rig, monkeypatch):
+    reviewers = (
+        (("qwen3.6:35b", "digest-35b"),),
+        (("qwen3.8:27b-dflash2-nvfp4-64k", "digest-dflash2"),),
+    )
+    attempt_no = 0
+    for arm, reviewer, statuses in (
+        ("full", reviewers[0], ("failed",) * 3 + ("operational_abort",) * 7),
+        ("full", reviewers[1], ("passed",) * 10),
+        ("solo", reviewers[0], ("passed",) * 10),
+        ("solo", reviewers[1], ("passed",) * 10),
+    ):
+        for status in statuses:
+            attempt_no += 1
+            value = comparison_spec(rig.now, f"sample-{attempt_no}", arm, reviewer)
+            add_comparison_record(rig.store, value, rig.now, status)
+
+    current = comparison_spec(rig.now, "sample-current", "full", reviewers[0])
+    rig.store.start(current, rig.now)
+    monkeypatch.setattr(rig.store, "review_mode", lambda *args: "full")
+    assert rig.store.reserve(current, rig.now, "comparison-checker") == "full"
+
+
+@pytest.mark.parametrize(
+    "change",
+    [{"profile_hash": "new-builder-profile"}, {"skill_hashes": (("skill", "new-digest"),)}],
+)
+def test_comparison_sample__completed_old_failures_pause_new_cohort(rig, monkeypatch, change):
+    reviewers = (
+        (("qwen3.6:35b", "digest-35b"),),
+        (("qwen3.8:27b-dflash2-nvfp4-64k", "digest-dflash2"),),
+    )
+    attempt_no = 0
+    for arm, reviewer, statuses in (
+        ("full", reviewers[0], ("failed",) * 3 + ("passed",) * 7),
+        ("full", reviewers[1], ("passed",) * 10),
+        ("solo", reviewers[0], ("passed",) * 10),
+        ("solo", reviewers[1], ("passed",) * 10),
+    ):
+        for status in statuses:
+            attempt_no += 1
+            value = comparison_spec(rig.now, f"old-cohort-{attempt_no}", arm, reviewer)
+            add_comparison_record(rig.store, value, rig.now, status)
+
+    current = replace(comparison_spec(rig.now, "new-cohort", "full", reviewers[0]), **change)
+    rig.store.start(current, rig.now)
+    monkeypatch.setattr(rig.store, "review_mode", lambda *args: "solo_fallback")
+    with pytest.raises(Stop, match="rung_paused"):
+        rig.store.reserve(current, rig.now, "comparison-checker")
+
+
+@pytest.mark.parametrize(
+    "reviewer,profile",
+    [
+        (("qwen3.6:35b", "new-digest"), "reviewer-profile"),
+        (("qwen3.6:35b", "digest-35b"), "new-reviewer-profile"),
+    ],
+)
+def test_comparison_sample__retired_reviewer_identity_does_not_pause_new_cohort(
+    rig, monkeypatch, reviewer, profile
+):
+    reviewers = (
+        (("qwen3.6:35b", "digest-35b"),),
+        (("qwen3.8:27b-dflash2-nvfp4-64k", "digest-dflash2"),),
+    )
+    attempt_no = 0
+    for arm, old_reviewer, statuses in (
+        ("full", reviewers[0], ("failed",) * 3 + ("passed",) * 7),
+        ("full", reviewers[1], ("passed",) * 10),
+        ("solo", reviewers[0], ("passed",) * 10),
+        ("solo", reviewers[1], ("passed",) * 10),
+    ):
+        for status in statuses:
+            attempt_no += 1
+            value = comparison_spec(rig.now, f"retired-{attempt_no}", arm, old_reviewer)
+            add_comparison_record(rig.store, value, rig.now, status)
+
+    current_reviewer = ((reviewer[0], reviewer[1]),)
+    current = comparison_spec(rig.now, "current-reviewer", "full", current_reviewer, profile)
+    rig.store.start(current, rig.now)
+    monkeypatch.setattr(rig.store, "review_mode", lambda *args: "full")
+    assert rig.store.reserve(current, rig.now, "comparison-checker") == "full"
+
+
+@pytest.mark.parametrize(
+    "retired_reviewer,retired_profile",
+    [
+        (("qwen3.8:27b-dflash2-nvfp4-64k", "retired-digest"), "reviewer-profile"),
+        (("qwen3.6:35b", "digest-35b"), "retired-profile"),
+    ],
+)
+def test_comparison_sample__retired_partial_identity_does_not_delay_pause(
+    rig, monkeypatch, retired_reviewer, retired_profile
+):
+    current_reviewer = (("qwen3.6:35b", "digest-35b"),)
+    attempt_no = 0
+    for arm, statuses in (
+        ("full", ("failed",) * 3 + ("passed",) * 7),
+        ("solo", ("passed",) * 10),
+    ):
+        for status in statuses:
+            attempt_no += 1
+            value = comparison_spec(rig.now, f"current-{attempt_no}", arm, current_reviewer)
+            add_comparison_record(rig.store, value, rig.now, status)
+    for arm in ("full", "solo"):
+        value = comparison_spec(rig.now, f"retired-partial-{arm}", arm, (retired_reviewer,), retired_profile)
+        add_comparison_record(rig.store, value, rig.now, "passed")
+
+    current = comparison_spec(rig.now, "current-paused", "full", current_reviewer)
+    rig.store.start(current, rig.now)
+    monkeypatch.setattr(rig.store, "review_mode", lambda *args: "full")
+    with pytest.raises(Stop, match="rung_paused"):
+        rig.store.reserve(current, rig.now, "comparison-checker")
+
+
+def test_legacy_request_fingerprint__same_night_repeat__refused(rig):
+    prompt = "legacy builder prompt"
+    legacy = spec(rig.now, "legacy-request")
+    rig.store.start(legacy, rig.now)
+    with rig.store.connect() as db:
+        db.execute(
+            "INSERT INTO reservations VALUES (?,?)",
+            ("request:" + digest([night_key(rig.now), prompt]), legacy.attempt_id),
+        )
+    rig.store.finish(legacy.attempt_id, rig.now, "passed", "code_checks_passed")
+
+    repeated = replace(legacy, attempt_id="repeated-request")
+    rig.store.start(repeated, rig.now)
+    with pytest.raises(Stop, match="duplicate_request"):
+        rig.store.reserve_request(repeated, rig.now, prompt)
+
+
+def test_night_slots__supervised_attempt_running__second_refused(rig):
+    """Several nightly attempts never overlap: a live supervisor lock refuses."""
+    first = spec(rig.now, "running")
+    rig.store.start(first, rig.now)
+    second = replace(first, attempt_id="concurrent", previous_errors=("other",))
+    rig.store.start(second, rig.now)
+    with rig.store.claim(first.attempt_id):
+        with pytest.raises(Stop, match="attempt_active"):
+            rig.store.reserve(second, rig.now)
+    rig.store.reserve(second, rig.now)
 
 
 def test_night_retry__changed_feedback__reuses_rung_approval(rig):

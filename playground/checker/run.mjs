@@ -146,8 +146,9 @@ try {
     check('C4',!input.cutOff,'C4.cut_off');
     check('C4.files',['/index.html'].every(p=>files.has(p)) && [...files.keys()].some(p=>p.endsWith('.css')&&!p.startsWith('/shelf/')) && [...files.keys()].some(p=>p.endsWith('.js')&&!p.startsWith('/shelf/')),'C4.incomplete_files');
     try{await open('index.html');}catch(e){check('C2.load',false,e.name==='TimeoutError'?'C2.timeout':'C2.load');}
-    check('C3',!result.requests.some(r=>!r.allowed) && (await page.evaluate(()=>window.__checkerBlocked)).length===0,'C3.unapproved_request');
-    check('C2.errors',result.errors.length===0,'C2.console_or_page_error');
+    const blockedRequests=result.requests.filter(r=>!r.allowed), blockedCalls=await page.evaluate(()=>window.__checkerBlocked);
+    check('C3',blockedRequests.length===0 && blockedCalls.length===0,'C3.unapproved_request',{requests:blockedRequests,blockedCalls});
+    check('C2.errors',result.errors.length===0,'C2.console_or_page_error',{errors:result.errors});
     check('state',await page.evaluate(()=>typeof window.playgroundState==='function'),'C5.missing_state');
     check('C7.interface',await page.evaluate(()=>['reset','advance','render'].every(n=>typeof window.playgroundTest?.[n]==='function')),'C7.clock_interface');
     const initialState=await page.evaluate(()=>{window.playgroundTest.reset({seed:42});return window.playgroundState();});
@@ -298,8 +299,9 @@ try {
     }
     }
     await capture('final');
-    check('C3.final',!result.requests.some(r=>!r.allowed) && (await page.evaluate(()=>window.__checkerBlocked)).length===0,'C3.unapproved_request');
-    check('C2.final',result.errors.length===0,'C2.console_or_page_error');
+    const finalBlockedRequests=result.requests.filter(r=>!r.allowed), finalBlockedCalls=await page.evaluate(()=>window.__checkerBlocked);
+    check('C3.final',finalBlockedRequests.length===0 && finalBlockedCalls.length===0,'C3.unapproved_request',{requests:finalBlockedRequests,blockedCalls:finalBlockedCalls});
+    check('C2.final',result.errors.length===0,'C2.console_or_page_error',{errors:result.errors});
     memory();check('C8.browser_memory',result.resources.peakToolGiB<=(input.runnerEvidence?.limits?.tool_gib??2),'C8.browser_memory',{peakToolGiB:result.resources.peakToolGiB});
     result.status=input.calibrationRule?'calibration_passed':'passed';finished=true;
   }

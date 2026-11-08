@@ -48,6 +48,54 @@ class Limits:
             raise ValueError("attempt must leave two seconds for cleanup")
 
 
+ARMS = ("full", "solo", "calibration")
+
+
+@dataclass(frozen=True)
+class Review:
+    """P4R review-loop configuration, bound into the approved attempt inputs.
+
+    One shared attempt clock (Limits.elapsed_seconds) covers both roles. Each
+    role has its own request allowance; their sum must fit Limits.requests.
+    """
+
+    arm: str
+    builder_requests: int = 60
+    reviewer_requests: int = 20
+    reviewer_profile_hash: str | None = None
+    reviewer_models: tuple[tuple[str, str], ...] = ()
+    comparison_reviewer_models: tuple[tuple[str, str], ...] = ()
+    comparison_reviewer_profile_hash: str | None = None
+    builder_steps: int = 4
+
+    def validate(self, limits, rung):
+        if self.arm not in ARMS:
+            raise ValueError("unknown review arm")
+        counts = (self.builder_requests, self.reviewer_requests, self.builder_steps)
+        if any(type(v) is not int or v < 0 for v in counts) or self.builder_steps < 1:
+            raise ValueError("review allowances must be non-negative integers")
+        if self.builder_requests + self.reviewer_requests > limits.requests:
+            raise ValueError("role allowances exceed the attempt request limit")
+        reviewed = self.arm in ("full", "calibration")
+        if reviewed != bool(self.reviewer_models) or reviewed != bool(self.reviewer_profile_hash):
+            raise ValueError("reviewed arms need a resolved reviewer; solo has none")
+        comparison = self.arm == "solo"
+        if comparison != bool(self.comparison_reviewer_models) or comparison != bool(
+            self.comparison_reviewer_profile_hash
+        ):
+            raise ValueError("solo baselines need the current comparison reviewer identity")
+        if any(not tag or not sha for tag, sha in self.reviewer_models):
+            raise ValueError("reviewer models require resolved tags and digests")
+        if reviewed and self.reviewer_requests < 1:
+            raise ValueError("reviewed arms need a reviewer allowance")
+        if self.arm == "solo" and self.reviewer_requests:
+            raise ValueError("solo baselines have no reviewer allowance")
+        if self.arm == "calibration" and (self.builder_requests or rung != 0):
+            raise ValueError("calibration is unscored rung 0 work with no builder")
+        if self.arm != "calibration" and self.builder_requests < 1:
+            raise ValueError("build arms need a builder allowance")
+
+
 @dataclass(frozen=True)
 class Approval:
     reference: str
@@ -78,6 +126,7 @@ class Spec:
     previous_errors: tuple[str, ...] = ()
     effective_settings: tuple[tuple[str, str], ...] = ()
     unsupported_settings: tuple[str, ...] = ()
+    review: Review | None = None
 
     def validate(self):
         if self.mode not in ("day", "night") or type(self.rung) is not int or self.rung < 0:
@@ -89,12 +138,16 @@ class Spec:
         if utc_instant(self.window_end) <= utc_instant(self.window_start):
             raise ValueError("empty window")
         self.limits.validate(self.mode)
+        if self.review is not None:
+            self.review.validate(self.limits, self.rung)
 
     def binding(self):
         """Approval binds all work inputs, settings, limits and the exact window."""
         values = asdict(self)
         for key in ("attempt_id", "parent_attempt", "approval", "admission_reference"):
             values.pop(key)
+        if values["review"] is None:
+            values.pop("review")  # Keeps pre-P4R bindings unchanged.
         values["window_start"] = self.window_start.isoformat()
         values["window_end"] = self.window_end.isoformat()
         return digest(values)
@@ -173,6 +226,16 @@ class Gateway(Protocol):
     def begin(self, request_id: str, prompt: str, cap: int, deadline: float) -> None: ...
     def poll(self, request_id: str) -> Reply | None: ...
     def cancel(self, request_id: str) -> bool: ...
+
+
+class Reviewer(Gateway, Protocol):
+    """The P4R reviewer conversation. begin() also receives checker screenshots.
+
+    Images are private checker descriptors (path, sha256, seed). In P4R only the
+    in-process fake implements this; a live reviewer transport is later work.
+    """
+
+    def begin(self, request_id: str, prompt: str, cap: int, deadline: float, images: tuple = ()) -> None: ...
 
 
 class Checker(Protocol):

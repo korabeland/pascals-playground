@@ -15,10 +15,20 @@ from .pascal.gateway import Gateway, Pending
 
 def policy(services):
     gateway = services.gateway
+    reviewer = getattr(services, "reviewer", None)
+    if reviewer is not None and not (
+        isinstance(reviewer, FakeGateway)
+        and reviewer.transport == "fake"
+        and isinstance(gateway, FakeGateway)
+        and gateway.transport == "fake"
+    ):
+        # P4R builds the review loop against fakes only. No reviewer transport exists.
+        raise Stop("p4r_live_reviewer_forbidden", "setup_failure")
     if isinstance(gateway, FakeGateway) and gateway.transport == "fake":
         return {
             "mode": "fake-services-only",
             "inference": "in-process fake; no transport",
+            **({"reviewer": "in-process fake; no transport"} if reviewer is not None else {}),
         }
     if (
         type(gateway) is Gateway

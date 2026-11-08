@@ -57,8 +57,9 @@ def night_key(now):
 
 
 class Guard:
-    def __init__(self, spec: Spec, clock, host, gateway, emit, lease):
+    def __init__(self, spec: Spec, clock, host, gateway, emit, lease, reviewer=None):
         self.spec, self.clock, self.host, self.gateway = spec, clock, host, gateway
+        self.reviewer = reviewer
         self.emit, self.lease = emit, lease
         self.started = clock.monotonic()
         self.swaps = []
@@ -186,6 +187,11 @@ class Guard:
         if sampled:
             if self.gateway.identity() != (self.spec.profile_hash, self.spec.models):
                 raise Stop("configuration_drift", "setup_failure")
+            review = self.spec.review
+            if review is not None and review.reviewer_models:
+                expected = (review.reviewer_profile_hash, review.reviewer_models)
+                if self.reviewer is None or self.reviewer.identity() != expected:
+                    raise Stop("configuration_drift", "setup_failure")
 
     def approval(self):
         a = self.spec.approval

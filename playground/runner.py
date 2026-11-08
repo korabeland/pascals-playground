@@ -9,7 +9,7 @@ import threading
 import time
 from dataclasses import dataclass
 
-from .contracts import Checker, Clock, Gateway, Host, Request, Spec, Tool, Tools
+from .contracts import Checker, Clock, Gateway, Host, Request, Reviewer, Spec, Tool, Tools
 from .gates import CLEANUP_SECONDS, Guard, Lease, SAMPLE_SECONDS, Stop
 from .records import Records
 from .transport import OwnedControl, policy
@@ -23,6 +23,7 @@ class Services:
     tools: Tools
     checker: Checker
     activity_monitor: object = None
+    reviewer: Reviewer | None = None  # P4R: a fresh, separate reviewer conversation.
 
     @classmethod
     def staged_pascal(cls, clock, integration, tools, checker):
@@ -34,15 +35,20 @@ class Attempt:
     def __init__(self, spec, records, services, emit):
         self.spec, self.records, self.services, self.emit = spec, records, services, emit
         self.lease = Lease()
-        self.guard = Guard(spec, services.clock, services.host, services.gateway, emit, self.lease)
+        self.guard = Guard(
+            spec, services.clock, services.host, services.gateway, emit, self.lease, services.reviewer
+        )
         self.active_request = None
+        self.review_mode = None
+        self.active_gateway = services.gateway
         self.active_tool = False
         self.requests = self.tool_calls = 0
+        self.role_requests = {"builder": 0, "reviewer": 0}
         self.seen = set()
         self.issued_requests = set()
 
     def cancel(self):
-        clock, gateway, tools = self.services.clock, self.services.gateway, self.services.tools
+        clock, gateway, tools = self.services.clock, self.active_gateway, self.services.tools
         started = self.lease.signal_at if self.lease.signal_at is not None else clock.monotonic()
         origin_known = self.lease.reason != "captain_activity" or self.lease.signal_at is not None
         request_done = self.active_request is None
@@ -70,6 +76,19 @@ class Attempt:
                 return target_met
             clock.sleep(min(SAMPLE_SECONDS, 2 - elapsed))
 
+    def release_request(self):
+        """Cancel and forget the active request after a soft reviewer problem."""
+        clock, request_id = self.services.clock, self.active_request
+        if request_id is None:
+            return
+        started = clock.monotonic()
+        while not self.active_gateway.cancel(request_id):
+            if clock.monotonic() - started >= 2:
+                raise Stop("reviewer_cancel_unproven")
+            clock.sleep(SAMPLE_SECONDS)
+        self.emit("request_released", {"request_id": request_id, "request_ack": True})
+        self.active_request = None
+
     def wait(self, poll, deadline, reason):
         clock = self.services.clock
         while True:
@@ -85,35 +104,45 @@ class Attempt:
                 return value
             clock.sleep(SAMPLE_SECONDS)
 
-    def request(self, action):
-        spec, service = self.spec, self.services.gateway
+    def request(self, action, *, role="builder", images=(), cap=None):
+        """One owned model request. Review roles draw on separate allowances."""
+        spec = self.spec
+        service = self.services.reviewer if role == "reviewer" else self.services.gateway
         self.guard.check(request=True)
         if self.requests >= spec.limits.requests:
             raise Stop("request_limit")
-        self.records.reserve_request(spec, self.services.clock.now(), action.prompt)
+        if spec.review is not None:
+            allowance = getattr(spec.review, role + "_requests")
+            if self.role_requests[role] >= allowance:
+                raise Stop(role + "_request_limit")
+        cap = spec.limits.reply_tokens if cap is None else cap
+        if cap < 1:
+            raise Stop("context_exhausted")
+        self.records.reserve_request(spec, self.services.clock.now(), action.prompt, role)
         request_id = f"{spec.attempt_id}:{self.requests + 1}"
         self.issued_requests.add(request_id)
         self.active_request = request_id
+        self.active_gateway = service
         self.requests += 1
+        self.role_requests[role] += 1
         deadline = self.services.clock.monotonic() + spec.limits.request_seconds
         self.emit(
             "request",
             {
                 "id": request_id,
                 "prompt": action.prompt,
-                "cap": spec.limits.reply_tokens,
+                "cap": cap,
                 "deadline": deadline,
+                **({"role": role} if spec.review is not None else {}),
+                **({"images": list(images)} if images else {}),
             },
         )
-        self.lease.admit(
-            lambda: service.begin(
-                request_id,
-                action.prompt,
-                spec.limits.reply_tokens,
-                deadline,
-            ),
-            lambda: service.cancel(request_id),
+        begin = (
+            (lambda: service.begin(request_id, action.prompt, cap, deadline, images))
+            if role == "reviewer"
+            else (lambda: service.begin(request_id, action.prompt, cap, deadline))
         )
+        self.lease.admit(begin, lambda: service.cancel(request_id))
 
         def poll():
             reply = service.poll(request_id)
@@ -129,9 +158,10 @@ class Attempt:
             raise Stop("cut_off")
         if type(reply.tokens) is not int or reply.tokens < 0:
             raise Stop("invalid_reply")
-        if reply.tokens > spec.limits.reply_tokens:
+        if reply.tokens > cap:
             raise Stop("reply_limit")
         self.active_request = None
+        return reply
 
     def tool(self, action):
         self.guard.check()
@@ -151,6 +181,33 @@ class Attempt:
         result = self.wait(self.services.tools.poll, deadline, "tool_timeout")
         self.emit("tool_result", result)
         self.active_tool = False
+        return result
+
+    def check_page(self, **extra):
+        """Run the independent checker once and record its verdict durably."""
+        services = self.services
+        try:
+            checks = services.checker.check()
+        except Stop:
+            raise
+        except Exception as exc:
+            self.emit("error", {"type": type(exc).__name__, "message": str(exc)})
+            raise Stop("checker_error", "setup_failure") from exc
+        self.guard.check()
+        if not checks or any(type(v) is not bool for v in checks.values()):
+            raise Stop("checker_invalid", "setup_failure")
+        self.emit(
+            "checker",
+            {
+                "version": services.checker.version,
+                "setup": "passed",
+                "checks": checks,
+                "verdict": "passed" if all(checks.values()) else "failed",
+                **(services.checker.summary() if hasattr(services.checker, "summary") else {}),
+                **extra,
+            },
+        )
+        return checks
 
     def run(self, actions):
         spec, services = self.spec, self.services
@@ -185,7 +242,14 @@ class Attempt:
             # are rechecked immediately before spending the one-run reservation.
             self.guard.approval()
             self.guard.check(admission=True)
-            self.records.reserve(spec, services.clock.now())
+            review_mode = self.records.reserve(
+                spec,
+                services.clock.now(),
+                checker_version=getattr(services.checker, "version", None),
+            )
+            self.review_mode = review_mode
+            if spec.review is not None:
+                self.emit("review_mode", {"mode": review_mode})
             self.emit(
                 "network_policy",
                 {
@@ -194,36 +258,27 @@ class Attempt:
                     "research": "not provided in P1",
                 },
             )
-            for action in actions:
-                if isinstance(action, Request):
-                    self.request(action)
-                elif isinstance(action, Tool):
-                    self.tool(action)
-                else:
-                    raise Stop("unknown_action", "setup_failure")
-            self.guard.check(request=True)
-            try:
-                checks = services.checker.check()
-            except Stop:
-                raise
-            except Exception as exc:
-                self.emit("error", {"type": type(exc).__name__, "message": str(exc)})
-                raise Stop("checker_error", "setup_failure") from exc
-            self.guard.check()
-            if not checks or any(type(v) is not bool for v in checks.values()):
-                raise Stop("checker_invalid", "setup_failure")
-            passed = all(checks.values())
-            self.emit(
-                "checker",
-                {
-                    "version": services.checker.version,
-                    "setup": "passed",
-                    "checks": checks,
-                    "verdict": "passed" if passed else "failed",
-                    **(services.checker.summary() if hasattr(services.checker, "summary") else {}),
-                },
-            )
-            outcome, reason = ("passed", "code_checks_passed") if passed else ("failed", "code_check_failed")
+            if spec.review is not None:
+                # The P4R loop owns rounds and per-round checks. It returns only
+                # through checker pass, a hard limit or the stuck rule.
+                if not hasattr(actions, "drive"):
+                    raise Stop("review_driver_required", "setup_failure")
+                outcome, reason = actions.drive(self)
+            else:
+                if hasattr(actions, "drive"):
+                    raise Stop("review_config_required", "setup_failure")
+                for action in actions:
+                    if isinstance(action, Request):
+                        self.request(action)
+                    elif isinstance(action, Tool):
+                        self.tool(action)
+                    else:
+                        raise Stop("unknown_action", "setup_failure")
+                self.guard.check(request=True)
+                passed = all(self.check_page().values())
+                outcome, reason = (
+                    ("passed", "code_checks_passed") if passed else ("failed", "code_check_failed")
+                )
         except Stop as stop:
             outcome, reason = stop.outcome, stop.reason
         except Exception as exc:
@@ -336,7 +391,16 @@ def run_attempt(spec: Spec, actions, services: Services, records: Records):
         parent, child = ctx.Pipe()
         process = ctx.Process(
             target=_worker,
-            args=(child, lock, parent.fileno(), os.getpid(), spec, records, services, tuple(actions)),
+            args=(
+                child,
+                lock,
+                parent.fileno(),
+                os.getpid(),
+                spec,
+                records,
+                services,
+                actions if hasattr(actions, "drive") else tuple(actions),
+            ),
         )
         ready = False
         browser_receipts = []

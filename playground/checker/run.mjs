@@ -255,6 +255,7 @@ try {
     try{
       for(let sample=0;sample<3600;sample++){
         await page.clock.runFor(1000/60);
+        await page.evaluate(()=>window.playgroundTest.render());
         checkWake(await page.evaluate(()=>window.playgroundState()));
       }
       check('C7.native_timers',true,'C2.console_or_page_error',{seconds:60,samples:3600});

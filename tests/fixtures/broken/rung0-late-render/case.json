@@ -1,0 +1,16 @@
+{
+  "rung": 0,
+  "finding": "late draw",
+  "changes": [
+    {
+      "file": "scene.js",
+      "from": "const render=()=>document.querySelector('#shape').style.transform=`translateX(${x-200}px)`;",
+      "to": "const render=()=>{if(t>5)throw Error('late draw');document.querySelector('#shape').style.transform=`translateX(${x-200}px)`;};"
+    },
+    {
+      "file": "scene.js",
+      "from": "advance(dt){t+=dt;render();}",
+      "to": "advance(dt,draw=true){t+=dt;if(draw)render();}"
+    }
+  ]
+}

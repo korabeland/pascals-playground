@@ -40,7 +40,9 @@ export function measure({rule, rung, wakeLimit, startingBoatIds, startingBoundar
       if(settings.speeds?.[id]!==undefined)ok(Math.abs(Math.hypot(...s.boats[id].velocity)-settings.speeds[id])<=eps,'control.speed_not_applied');
       if(settings.headings?.[id]!==undefined)ok(Math.abs(s.boats[id].heading-settings.headings[id])<=1e-6,'control.heading_not_applied');
     }
-    if(rung>=2){ok(bounded(s),boundaryFinding);api.render();rendered(s);}
+    if(rung>=2)ok(bounded(s),boundaryFinding);
+    api.render();
+    if(rung>=2)rendered(s);
     lastFrame=s;return s;
   };
   const wakeState=s=>{
@@ -82,7 +84,8 @@ export function measure({rule, rung, wakeLimit, startingBoatIds, startingBoundar
   const seconds = (n, inspect=()=>{}, fps=60) => {
     let s;
     for(let i=0;i<Math.round(n*fps);i++) { s=step(1/fps);inspect(s,i); }
-    if(rung>=2){api.render();rendered(s);}
+    api.render();
+    if(rung>=2)rendered(s);
     return s;
   };
   const boundaryLength=validBoundary(initial.boundary)?Math.hypot(initial.boundary.max[0]-initial.boundary.min[0],initial.boundary.max[1]-initial.boundary.min[1]):NaN;

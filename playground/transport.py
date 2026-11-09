@@ -64,6 +64,7 @@ def policy(services, spec=None):
             "mode": "hermes-night-live",
             "inference": "Hermes v0.23 authenticated local Runs API; frozen Playground profile",
             "cancellation": "owned Hermes run reaches a terminal state and local worker exits",
+            "builder_peak_gib": services.host.host.peak_gib,
             "daytime_inference": "disabled",
         }
     raise Stop("p1_live_gateway_forbidden", "setup_failure")
@@ -151,6 +152,7 @@ class HermesControl:
         return {
             "request_ids": sorted(self.pending),
             "run_ids": list(self.runs.values()),
+            "unknown_request_ids": sorted(self.pending - set(self.runs)),
             "local_complete": local_complete,
             "upstream_released": upstream,
             "seconds": elapsed,

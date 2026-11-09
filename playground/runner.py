@@ -267,6 +267,10 @@ class Attempt:
                 if not hasattr(actions, "drive"):
                     raise Stop("review_driver_required", "setup_failure")
                 outcome, reason = actions.drive(self)
+            elif getattr(actions, "builder_only", False):
+                if policy(services, spec)["mode"] != "hermes-night-live":
+                    raise Stop("builder_only_live_required", "setup_failure")
+                outcome, reason = actions.drive(self)
             else:
                 if hasattr(actions, "drive"):
                     raise Stop("review_config_required", "setup_failure")
@@ -325,6 +329,7 @@ def _worker(connection, inherited_lock, inherited_parent, supervisor_pid, spec, 
     connection.recv()  # Parent now owns this exact process group, before any work.
     started = services.clock.monotonic()
     orphan_stop = threading.Event()
+    event_lock = threading.Lock()
 
     def watch_supervisor():
         while not orphan_stop.wait(0.05):
@@ -339,8 +344,9 @@ def _worker(connection, inherited_lock, inherited_parent, supervisor_pid, spec, 
         threading.Thread(target=watch_supervisor, daemon=True).start()
 
     def emit(kind, data):
-        connection.send(("event", (kind, data, services.clock.now(), services.clock.monotonic() - started)))
-        connection.recv()  # Durable commit precedes the associated service action.
+        with event_lock:
+            connection.send(("event", (kind, data, services.clock.now(), services.clock.monotonic() - started)))
+            connection.recv()  # Durable commit precedes the associated service action.
 
     try:
         outcome, reason = Attempt(spec, records, services, emit).run(actions)
@@ -434,7 +440,7 @@ def run_attempt(spec: Spec, actions, services: Services, records: Records):
                     if not known or closed:
                         signal_known = known and at >= 0
                         cancel_started = at if signal_known else time.monotonic()
-                        cancel_os_started = time.monotonic()
+                        cancel_os_started = at if signal_known else time.monotonic()
                         if hermes_live:
                             until = time.monotonic() + 0.25
                             while time.monotonic() < until and parent.poll(0.025):
@@ -485,7 +491,8 @@ def run_attempt(spec: Spec, actions, services: Services, records: Records):
                             control.completed(data[1]["request_id"])
                         if monitored_transport and data[0] == "cleanup_started":
                             cancel_started = data[1]["at"]
-                            cancel_os_started = time.monotonic()
+                            if cancel_os_started is None:
+                                cancel_os_started = time.monotonic()
                             control.cancel()
                         parent.send("durable")
                     elif kind == "terminal":
@@ -537,7 +544,13 @@ def run_attempt(spec: Spec, actions, services: Services, records: Records):
                             )
                             records.event(spec.attempt_id, "transport_cleanup", cleanup)
                             if not (cleanup["local_complete"] and cleanup["upstream_released"]):
-                                result = ("failed", "upstream_release_unproven", services.clock.now())
+                                reason = (
+                                    "hermes_run_ownership_unknown"
+                                    if cleanup.get("unknown_request_ids")
+                                    else "upstream_release_unproven"
+                                )
+                                outcome = "setup_failure" if reason == "hermes_run_ownership_unknown" else "failed"
+                                result = (outcome, reason, services.clock.now())
                     finally:
                         services.activity_monitor.close()
                     records.event(spec.attempt_id, "elapsed", time.monotonic() - supervisor_started)

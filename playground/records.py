@@ -203,7 +203,9 @@ class Records:
             },
             "time": {"start": times(now), "end": None, "interruption": None},
             "resources": {
-                "envelope_gib": {"reserve": 4, "browser_tools": 4, "model_growth": 6},
+                "headroom_gib": {"reserve": 4, "browser_tools": 4, "model_growth": 6, "total": 14},
+                "own_process_limit_gib": 10,
+                "builder_peak_gib": None,
                 "limits": asdict(spec.limits),
                 "trace": [],
                 "peak_own_gib": 0,
@@ -345,6 +347,9 @@ class Records:
         rows = db.execute(
             "SELECT key,id FROM reservations WHERE key LIKE ?", ("night:" + night + "%",)
         ).fetchall()
+        live_p5 = (spec.admission_reference or "").startswith("nightshift-build-only:")
+        if live_p5 and rows:
+            raise Stop("night_used", "setup_failure")
         if len(rows) >= NIGHT_ATTEMPTS:
             raise Stop("night_used", "setup_failure")
         used = {attempt for _, attempt in rows}
@@ -482,7 +487,8 @@ class Records:
                 for (value,) in db.execute("SELECT event FROM events WHERE id=? ORDER BY seq", (attempt_id,))
             ]
             staged = any(
-                event["kind"] == "network_policy" and event["data"].get("mode") == "staged-pascal-mock-only"
+                event["kind"] == "network_policy"
+                and event["data"].get("mode") in ("staged-pascal-mock-only", "hermes-night-live")
                 for event in events
             )
             requested = any(event["kind"] == "request" for event in events)
@@ -556,6 +562,8 @@ class Records:
             elif kind == "network_policy":
                 if "mode" in data:
                     record["local_only_proof"]["mode"] = data["mode"]
+                if data.get("mode") == "hermes-night-live":
+                    record["resources"]["builder_peak_gib"] = data["builder_peak_gib"]
                 record["local_only_proof"]["network_log"].append(data)
             elif kind == "tool_started":
                 record["local_only_proof"]["tool_policies"].append(data)
@@ -745,7 +753,10 @@ class Records:
             try:
                 with self.claim(attempt_id):
                     record = self.read(attempt_id)
-                    staged = record["local_only_proof"]["mode"] == "staged-pascal-mock-only"
+                    staged = record["local_only_proof"]["mode"] in (
+                        "staged-pascal-mock-only",
+                        "hermes-night-live",
+                    )
                     unproven = (
                         staged
                         and record["resources"]["requests"] > 0

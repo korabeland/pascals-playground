@@ -393,6 +393,27 @@ def test_night_slots__legacy_reservation_counts_toward_limit(rig):
             rig.store.finish(attempt.attempt_id, rig.now, "passed", "code_checks_passed")
 
 
+def test_night_slots__p5_live_attempt_is_single_use(rig):
+    live = replace(spec(rig.now), admission_reference="nightshift-build-only:2026-11-08:binding")
+    rig.store.start(live, rig.now)
+    rig.store.reserve(live, rig.now)
+    rig.store.finish(live.attempt_id, rig.now, "failed", "synthetic_failure")
+    later = replace(live, attempt_id="p5-second", previous_errors=("corrected",))
+    rig.store.start(later, rig.now)
+    with pytest.raises(Stop, match="night_used"):
+        rig.store.reserve(later, rig.now)
+
+
+def test_recovery__abandoned_hermes_request_requires_release_proof(rig):
+    attempt = replace(spec(rig.now), attempt_id="abandoned-hermes")
+    with rig.store.claim(attempt.attempt_id):
+        rig.store.start(attempt, rig.now)
+        rig.store.event(attempt.attempt_id, "network_policy", {"mode": "hermes-night-live"})
+        rig.store.event(attempt.attempt_id, "request", {"id": "abandoned-hermes:1"})
+    result = rig.store.recover(rig.now + timedelta(seconds=1))
+    assert result[0]["outcome"]["kind"] == "upstream_release_unproven"
+
+
 def test_comparison_sample__captain_aborts_do_not_complete_sample(rig, monkeypatch):
     reviewers = (
         (("qwen3.6:35b", "digest-35b"),),

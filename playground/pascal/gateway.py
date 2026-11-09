@@ -263,6 +263,7 @@ class HermesGateway:
 
     transport = "playground-p5-hermes-v023"
     TERMINAL = frozenset({"completed", "failed", "cancelled", "interrupted"})
+    RELEASED = frozenset({"completed", "failed", "cancelled"})
 
     def __init__(self, profile, activity, endpoint, api_key):
         parsed = urlsplit(endpoint)
@@ -357,7 +358,7 @@ class HermesGateway:
             "instructions": system + "\n" + skill,
             "model": config["default"],
             "provider": config["provider"],
-            "model_options": {"reasoning": {"enabled": config["thinking"]}, "max_tokens": cap},
+            "model_options": {"reasoning": {"enabled": config["thinking"]}},
             "session_id": request_id,
         }
 
@@ -391,7 +392,7 @@ class HermesGateway:
                     if state in self.TERMINAL:
                         if state != "completed":
                             raise RuntimeError("Hermes run did not complete")
-                        runtime = status.get("runtime", {}).get("requested", {})
+                        runtime = status.get("runtime", {})
                         if runtime.get("provider") != payload["provider"] or runtime.get("model") != payload["model"]:
                             raise RuntimeError("Hermes served a different model or provider")
                         output, usage = status.get("output"), status.get("usage", {})
@@ -431,11 +432,11 @@ class HermesGateway:
                     status = self._exchange("GET", path, timeout=0.25)
                 except Exception:
                     status = {}
-                if status.get("status") not in self.TERMINAL:
+                if status.get("status") not in self.RELEASED:
                     self._exchange("POST", path + "/stop", {}, timeout=0.25)
                 while time.monotonic() < until:
                     status = self._exchange("GET", path, timeout=0.25)
-                    if status.get("status") in self.TERMINAL:
+                    if status.get("status") in self.RELEASED:
                         pending.released.set()
                         return
                     time.sleep(0.05)
@@ -458,7 +459,7 @@ class HermesGateway:
         path = "/v1/runs/" + quote(run_id, safe="")
         try:
             status = self._exchange("GET", path)
-            if status.get("status") not in self.TERMINAL:
+            if status.get("status") not in self.RELEASED:
                 self._exchange("POST", path + "/stop", {})
             return True
         except Exception:
@@ -467,7 +468,7 @@ class HermesGateway:
     def run_terminal(self, run_id):
         try:
             status = self._exchange("GET", "/v1/runs/" + quote(run_id, safe=""))
-            return status.get("status") in self.TERMINAL
+            return status.get("status") in self.RELEASED
         except Exception:
             return False
 

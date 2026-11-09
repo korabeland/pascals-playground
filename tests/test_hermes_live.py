@@ -3,6 +3,7 @@
 import json
 import os
 import threading
+import tomllib
 from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -13,6 +14,7 @@ import pytest
 from playground.pascal.activity import Activity, Monitor, PriorityHost
 from playground.pascal.gateway import HermesGateway
 from playground.pascal.profile import Profile
+from playground.review import BuilderOnlyLoop
 from playground.transport import HermesControl, policy
 
 
@@ -28,6 +30,8 @@ class HermesFake:
     def __init__(self, *, toolsets=None, status="completed"):
         self.toolsets = toolsets if toolsets is not None else [{"enabled": False, "tools": []}]
         self.status = status
+        self.served_model = "qwen3.6-35b-a3b"
+        self.output_tokens = 4
         self.body = None
         self.started = threading.Event()
         self.server = None
@@ -60,8 +64,8 @@ class HermesFake:
                             "run_id": "run_1",
                             "status": state,
                             "output": "page task response",
-                            "usage": {"output_tokens": 4},
-                            "runtime": {"requested": {"provider": "custom", "model": "qwen3.6-35b-a3b"}},
+                            "usage": {"output_tokens": owner.output_tokens},
+                            "runtime": {"provider": "custom", "model": owner.served_model},
                         }
                     )
                 return self.respond({"error": "not found"}, 404)
@@ -110,10 +114,7 @@ def test_hermes_live__v023_runs_api_uses_frozen_profile_and_model(hermes_fake):
     assert hermes_fake.started.wait(1)
     assert hermes_fake.body["model"] == "qwen3.6-35b-a3b"
     assert hermes_fake.body["provider"] == "custom"
-    assert hermes_fake.body["model_options"] == {
-        "reasoning": {"enabled": True},
-        "max_tokens": 100,
-    }
+    assert hermes_fake.body["model_options"]["reasoning"] == {"enabled": True}
     assert hermes_fake.body["session_id"] == "night-task:1"
     assert "playground-safety" in hermes_fake.body["instructions"]
     reply = None
@@ -131,6 +132,66 @@ def test_hermes_live__enabled_toolset_refuses_profile(hermes_fake):
     client = gateway(hermes_fake)
     with pytest.raises(RuntimeError, match="enabled toolset"):
         client.identity()
+
+
+def test_hermes_live__served_model_mismatch_is_rejected(hermes_fake):
+    import time
+
+    hermes_fake.served_model = "fallback-model"
+    activity = Activity()
+    activity.idle_sample(30)
+    client = gateway(hermes_fake, activity)
+    client.begin("night-task:1", "Build", 100, time.monotonic() + 5)
+    assert hermes_fake.started.wait(1)
+    with pytest.raises(RuntimeError, match="Hermes run failed"):
+        for _ in range(100):
+            result = client.poll("night-task:1")
+            if result is not None:
+                break
+            time.sleep(0.01)
+
+
+def test_hermes_live__local_token_cap_rejects_reported_overage(hermes_fake):
+    import time
+
+    hermes_fake.output_tokens = 101
+    activity = Activity()
+    activity.idle_sample(30)
+    client = gateway(hermes_fake, activity)
+    client.begin("night-task:1", "Build", 100, time.monotonic() + 5)
+    assert hermes_fake.started.wait(1)
+    with pytest.raises(RuntimeError, match="Hermes run failed"):
+        for _ in range(100):
+            result = client.poll("night-task:1")
+            if result is not None:
+                break
+            time.sleep(0.01)
+
+
+def test_hermes_live__builder_only_driver_applies_reply_through_page_tools():
+    from playground.contracts import Reply
+    from playground.review import LoopState
+
+    spec = SimpleNamespace(
+        review=None,
+        limits=SimpleNamespace(reply_tokens=1000),
+        brief="Make a small page",
+        previous_errors=(),
+    )
+    seen = []
+    attempt = SimpleNamespace(
+        spec=spec,
+        guard=SimpleNamespace(check=lambda **_: None),
+        request=lambda *_, **__: Reply("request:1", '{"read": [], "write": {"index.html": "<h1>Ready</h1>"}}', 12),
+        tool=lambda action: seen.append(action) or {"ok": True},
+        check_page=lambda **_: {"checker_complete": True, "page": True},
+        emit=lambda *_: None,
+    )
+    result = BuilderOnlyLoop().drive(attempt)
+    assert result == ("passed", "code_checks_passed")
+    assert len(seen) == 1
+    assert seen[0].operation == "write"
+    assert seen[0].path == "index.html"
 
 
 def test_hermes_live__owned_stop_waits_for_terminal_receipt(hermes_fake):
@@ -224,12 +285,13 @@ def test_nightshift__submit_writes_private_toml_with_playground_priority(tenant_
         return SimpleNamespace(returncode=0, stdout="queued fake job\n")
 
     admitted, output = tenant.submit(
-        ["python3", "-m", "playground.live_attempt"], root, checkout, config, runner=fake_submit
+        ["python3", "-m", "playground.runner"], root, checkout, config, runner=fake_submit
     )
     assert admitted.rung == 0
     assert output == "queued fake job\n"
-    assert 'priority = "playground"' in captured["toml"]
-    assert "peak_gb = 30" in captured["toml"]
+    job = tomllib.loads(captured["toml"])["job"]
+    assert job["priority"] == "playground"
+    assert job["peak_gb"] == 30
     assert captured["mode"] == 0o600
     assert captured["command"][:3] == ["python3", "-m", "nightshift.submit"]
     assert captured["cwd"] == checkout

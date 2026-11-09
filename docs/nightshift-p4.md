@@ -29,13 +29,21 @@ rung, a night retry of that rung needs non-empty `previous_errors` that differ
 from the last failed attempt, whether that attempt ran by day or night. Repeating
 the same inputs is refused. A Nightshift retry cannot bypass the reservation.
 
-The injected schedule reader must provide fresh, complete occupancy observations
-for Hermes cron, Perian spine, launchd and Nightshift. Missing owners, unknown or
-stale observations, pending or active captain work, active protected work and
-boundaries within ten seconds all close admission. Individual protected jobs
-carry their owner, name and activity or countdown. The tenant also checks the
-underlying runner host. The schedule reader is a contract, not an installed live
-collector. No Hermes state or launchd definition is read by this implementation.
+The tenant defaults to a read-only schedule reader that runs
+`python3 -m nightshift.occupancy` in the explicitly configured
+`PLAYGROUND_NIGHTSHIFT_CHECKOUT` directory. It accepts one complete JSON snapshot
+with the exact `ScheduleState` and `ProtectedJob` fields. Missing checkout,
+command failure, timeout, malformed data, extra or missing fields, or an
+incomplete owner set produces an unknown observation and closes admission. The
+reader has a four-second timeout. Tests can still inject a synthetic schedule
+callable; they never invoke the real collector. The collector itself reads
+Hermes cron, Perian spine, launchd and Nightshift metadata without writing to
+those systems. No queue submission or live Playground run is enabled.
+
+Missing owners, stale observations, pending or active captain work, active
+protected work and boundaries within ten seconds all close admission.
+Individual protected jobs carry their owner, name and activity or countdown.
+The tenant also checks the underlying runner host.
 
 Nightshift owns the 22:00–06:00 window. The tenant uses an anchored 06:00 deadline,
 including across daylight saving changes. It calls Nightshift's actual
@@ -80,7 +88,8 @@ owned-process backstop. No real Nightshift kill or model restore is tested.
 
 The optional compatibility test imports only code from an explicit Nightshift
 checkout. All configured phase, heartbeat and stop-flag paths point to temporary
-synthetic state; the residency client is fake. Run it with:
+synthetic state; the residency client is fake. It remains skipped by default.
+Run it with:
 
 ```sh
 PLAYGROUND_NIGHTSHIFT_CHECKOUT=/Users/korabeland/ai-workstation/nightshift ./scripts/test

@@ -38,6 +38,14 @@ SOFT_REVIEWER_STOPS = {
     "invalid_reply",
     "duplicate_request",
     "duplicate_or_foreign_reply",
+    "reviewer_http_error",
+    "reviewer_model_error",
+    "reviewer_model_mismatch",
+    "reviewer_incomplete",
+    "reviewer_invalid_usage",
+    "reviewer_empty_content",
+    "reviewer_connection_lost",
+    "reviewer_invalid_response",
 }
 CALIBRATION_FIXTURES = {
     "rung0-blank-canvas": "C5.blank_canvas",
@@ -602,7 +610,9 @@ class Calibration:
             raise Stop("calibration_cases_incomplete", "setup_failure")
         results, seen = [], set()
         for n, case in enumerate(self.cases, 1):
-            images = tuple(case["screenshots"][:SCREENSHOTS])
+            # Calibration diagnoses the checker evidence without granting
+            # screenshot trust. Images remain private until lab sign-off.
+            images = ()
             pack = reviewer_pack(
                 brief=attempt.spec.brief,
                 files=case["files"],

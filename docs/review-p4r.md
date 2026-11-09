@@ -3,9 +3,10 @@
 P4R adds a local reviewer that coaches the builder inside an attempt. The
 deterministic checker remains the only pass/fail gate; the visual checker stays
 deferred. The review process is due diligence and an attempt to raise the success
-rate, not a lesser result. P4R is built and tested against fake builder and
-reviewer models only. No model is loaded or called, and there is no live reviewer
-transport: the runner refuses any reviewer that is not the in-process fake.
+rate, not a lesser result. The review loop is tested with fake builder and
+reviewer models. The separate Ollama client is limited to an admitted,
+reviewer-only calibration night. It does not enable live review in full or solo
+arms. No live Ollama request or calibration night has been run.
 
 ## Arms
 
@@ -108,7 +109,7 @@ applies each of six one-defect edits (blank canvas, no mouse response, console
 error, external request, timeout and cut-off output) and records the checker's
 own result for each. `p3_observe(make_checker)` supplies that result from the P3
 browser checker's calibration run. `Calibration(cases)` gives the reviewer the
-page, generic checker results and screenshots. The grader keeps a fixed rubric
+page and generic checker results. The grader keeps a fixed rubric
 that requires a positive diagnosis of the broken behavior. Each diagnosis can
 match only its one fixture. Its automatic word-match score is a first screen
 only. Lab must confirm at least five real catches and record a durable sign-off
@@ -119,6 +120,41 @@ keeps trust off and the local solo fallback active. Use
 to record the decision. Build `cohort` with
 `cohort_key_for_spec(spec, checker_version, "full", arm="full")`, the same key
 used by the scoring report.
+
+The reviewer receives no screenshots during calibration. The real browser
+checker still renders and records each broken fixture. Its six diagnoses and
+automatic word-match results are stored in the private attempt record for lab
+review. Later full-arm reviewer requests receive screenshots only after the
+matching lab sign-off is recorded.
+
+## Live Ollama calibration
+
+`OllamaReviewer` accepts one exact approved model name and digest. It resolves
+that identity from Ollama's `/api/tags` inventory before admission and rechecks
+it around every request. An untagged 35B alias is not rewritten to `:latest`.
+The 35B candidate is accepted only as the exact installed
+`qwen3.6-35b-a3b:latest` spelling. The reviewer instruction hash, canonical
+name and digest are bound together.
+
+Every fixture uses a fresh one-message conversation and one synchronous,
+non-streaming `/api/chat` request inside the owned attempt worker. Requests use
+`keep_alive: 0`, an explicit reply cap and no tools. The parent supervisor keeps
+checking captain activity, protected jobs, memory and the night deadline while
+the worker waits. Cancellation kills and reaps that worker. The record does not
+treat a closed client connection as proof that Ollama stopped inference.
+
+Lab runs a pinned-version cancellation canary before the six fixtures on the
+first calibration night. Do not use that night's fixture results unless the
+canary passes.
+Timeouts, dropped connections, incomplete replies, model errors, malformed
+JSON, wrong model names, missing or invalid token counts, and empty content each
+record one reviewer miss. The six-fixture calibration continues, and only the
+checker and lab sign-off determine trust.
+
+Nightshift calibration submissions declare exactly one reviewer model per job.
+The declared peak must cover the selected reviewer or builder, whichever is
+higher. `keep_alive: 0` prevents the reviewer model from remaining loaded after
+its request. No comparison night or live run is part of this implementation.
 
 ## Scoring
 
@@ -141,7 +177,9 @@ are counted but excluded from pass rates.
 ## Verification and limits
 
 `./scripts/test` covers the loop with fake builder, reviewer and checker
-services. That includes note delivery, the reviewer's lack of control, rejected
+services. A local fake HTTP server covers Ollama payloads, model inventory,
+invalid replies and worker supervision. Those tests do not prove that a real
+Ollama server stops inference after disconnect. The suite also covers note delivery, the reviewer's lack of control, rejected
 notes, stalled reviewer requests, the shared clock, both allowances, the stuck
 rule, pack size, screenshot trust, calibration's 5 of 6 boundary, paired-arm
 nights and each part of the scoring bar. The calibration adapter is tested with a

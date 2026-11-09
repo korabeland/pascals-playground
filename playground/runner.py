@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import multiprocessing
+import math
 import os
 import signal
 import threading
@@ -10,7 +11,7 @@ import time
 from dataclasses import dataclass
 
 from .contracts import Checker, Clock, Gateway, Host, Request, Reviewer, Spec, Tool, Tools
-from .gates import CLEANUP_SECONDS, Guard, Lease, SAMPLE_SECONDS, Stop
+from .gates import CLEANUP_SECONDS, EASTERN, MODEL_GROWTH_GIB, RESERVE_GIB, TOOLS_GIB, Guard, Lease, SAMPLE_SECONDS, Stop
 from .records import Records
 from .pascal.gateway import HermesGateway
 from .transport import HermesControl, OwnedControl, policy
@@ -152,13 +153,25 @@ class Attempt:
         def poll():
             reply = service.poll(request_id)
             if reply is not None and reply.request_id in self.issued_requests:
-                self.emit("reply", vars(reply))
+                data = {
+                    "request_id": reply.request_id,
+                    "text": reply.text,
+                    "tokens": reply.tokens,
+                    "cut_off": reply.cut_off,
+                }
+                if getattr(reply, "problem", None) is not None:
+                    data["problem"] = reply.problem
+                if getattr(reply, "transport_complete", False):
+                    data["transport_complete"] = True
+                self.emit("reply", data)
             return reply
 
         reply = self.wait(poll, deadline, "request_timeout")
         if reply.request_id != request_id or reply.request_id in self.seen:
             raise Stop("duplicate_or_foreign_reply")
         self.seen.add(reply.request_id)
+        if getattr(reply, "problem", None):
+            raise Stop(reply.problem)
         if reply.cut_off:
             raise Stop("cut_off")
         if type(reply.tokens) is not int or reply.tokens < 0:
@@ -385,10 +398,104 @@ def _kill_owned_group(process, ready):
         raise RuntimeError("owned worker did not exit after cancellation")
 
 
+class OllamaControl:
+    """Parent-side accounting for synchronous reviewer requests in the worker."""
+
+    def __init__(self):
+        self.pending = set()
+        self.completed = set()
+
+    def register(self, request_id):
+        self.pending.add(request_id)
+
+    def completed_response(self, request_id, reply):
+        if reply.get("transport_complete") is True:
+            self.completed.add(request_id)
+
+    def cancel(self):
+        # The supervisor closes the request by killing the owned process group.
+        return None
+
+    def finish(self, *, local_complete, started, signal_known=True):
+        upstream = local_complete and self.pending <= self.completed
+        elapsed = time.monotonic() - started
+        return {
+            "request_ids": sorted(self.pending),
+            "local_complete": local_complete,
+            "upstream_released": upstream,
+            "server_release_evidence": "complete HTTP response" if upstream else "not proven by client disconnect",
+            "seconds": elapsed,
+            "signal_time_known": signal_known,
+            "target_met": local_complete and upstream and signal_known and elapsed <= 2,
+        }
+
+
+def _reviewer_supervisor_refusal(services, spec, activity, memory_sampled_at):
+    """Keep safety checks live while the owned worker waits in blocking HTTP."""
+    mono = services.clock.monotonic()
+    now = services.clock.now()
+    local = now.astimezone(EASTERN)
+    if not (local.hour >= 22 or local.hour < 6):
+        return "operational_abort", "night_window", mono, True, memory_sampled_at
+    if now < spec.window_start or now >= spec.window_end:
+        return "operational_abort", "window_closed", mono, True, memory_sampled_at
+
+    known, closed, signal_at = activity.state(time.monotonic())
+    if not known:
+        return "setup_failure", "priority_unknown", mono, False, memory_sampled_at
+    if closed:
+        at = signal_at if signal_at >= 0 else mono
+        return "operational_abort", "captain_activity", at, signal_at >= 0, memory_sampled_at
+    try:
+        priority = services.host.priority()
+    except Exception:
+        return "setup_failure", "priority_unknown", mono, False, memory_sampled_at
+    mono = services.clock.monotonic()
+    age = mono - priority.at
+    if not priority.known or not 0 <= age <= 5:
+        return "setup_failure", "priority_unknown", mono, False, memory_sampled_at
+    countdown = priority.protected_in_seconds
+    if priority.captain_active:
+        at = priority.captain_at if priority.captain_at is not None else mono
+        return "operational_abort", "captain_activity", at, priority.captain_at is not None, memory_sampled_at
+    if not priority.lease_valid:
+        return "operational_abort", "lease_lost", mono, True, memory_sampled_at
+    if priority.eval_35b_active:
+        return "operational_abort", "35b_eval", mono, True, memory_sampled_at
+    if priority.protected_active or (countdown is not None and countdown - age <= 10):
+        return "operational_abort", "protected_job", mono, True, memory_sampled_at
+    if not priority.night_admitted:
+        return "operational_abort", "night_admission_lost", mono, True, memory_sampled_at
+
+    if mono - memory_sampled_at >= 2:
+        try:
+            reading = services.host.memory()
+        except Exception:
+            return "setup_failure", "invalid_reading", mono, False, memory_sampled_at
+        values = (reading.at, reading.free_gib, reading.swap_gib, reading.own_gib, reading.tool_gib)
+        if any(not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0 for value in values):
+            return "setup_failure", "invalid_reading", mono, False, mono
+        if not 0 <= mono - reading.at <= 5:
+            return "setup_failure", "stale_reading", mono, False, mono
+        if reading.own_gib > TOOLS_GIB + MODEL_GROWTH_GIB:
+            return "failed", "own_memory_limit", mono, True, mono
+        if reading.tool_gib > spec.limits.tool_gib:
+            return "failed", "tool_memory_limit", mono, True, mono
+        if reading.pressure != "normal":
+            outcome = "operational_abort" if reading.cause == "external" else "failed"
+            return outcome, "memory_pressure", mono, True, mono
+        if not reading.mains:
+            return "operational_abort", "mains_lost", mono, True, mono
+        if reading.free_gib < RESERVE_GIB:
+            return "operational_abort" if reading.cause == "external" else "failed", "memory_headroom", mono, True, mono
+        memory_sampled_at = mono
+    return None, None, None, True, memory_sampled_at
+
+
 def run_attempt(spec: Spec, actions, services: Services, records: Records):
     """The calling process is the independent finalizer, never the model worker.
 
-    Only the in-process fake and frozen staged Pascal adapter are admitted.
+    Only the in-process fakes and explicitly admitted live adapters are admitted.
     All child tools belong to one owned group. A dead or blocked worker cannot
     prevent terminal closure. Staged upstream release is owned by the parent.
     """
@@ -402,7 +509,8 @@ def run_attempt(spec: Spec, actions, services: Services, records: Records):
         records.event(spec.attempt_id, "network_policy", transport_policy)
         staged = transport_policy["mode"] == "staged-pascal-mock-only"
         hermes_live = transport_policy["mode"] == "hermes-night-live"
-        monitored_transport = staged or hermes_live
+        ollama_reviewer = transport_policy["mode"] == "ollama-calibration-night-live"
+        monitored_transport = staged or hermes_live or ollama_reviewer
         control = None
         ctx = multiprocessing.get_context("fork")
         parent, child = ctx.Pipe()
@@ -428,6 +536,7 @@ def run_attempt(spec: Spec, actions, services: Services, records: Records):
         deadline = supervisor_started + spec.limits.elapsed_seconds - CLEANUP_SECONDS
         cancel_os_started = None
         signal_known = True
+        memory_sampled_at = time.monotonic()
         try:
             if staged:
                 # Construct before fork, start the monitor only after fork.
@@ -435,12 +544,24 @@ def run_attempt(spec: Spec, actions, services: Services, records: Records):
                 control = OwnedControl(services.gateway)
             elif hermes_live:
                 control = HermesControl(services.gateway)
+            elif ollama_reviewer:
+                control = OllamaControl()
             process.start()
             child.close()
             if monitored_transport:
                 services.activity_monitor.start()
             while time.monotonic() < deadline:
-                if monitored_transport:
+                if ollama_reviewer:
+                    refusal = _reviewer_supervisor_refusal(
+                        services, spec, services.activity_monitor.activity, memory_sampled_at
+                    )
+                    outcome, reason, signal_at, signal_known, memory_sampled_at = refusal
+                    if reason is not None:
+                        cancel_os_started = signal_at if signal_known else time.monotonic()
+                        control.cancel()
+                        result = (outcome, reason, services.clock.now())
+                        break
+                elif monitored_transport:
                     known, closed, at = services.gateway.activity.state()
                     if not known or closed:
                         signal_known = known and at >= 0
@@ -493,6 +614,10 @@ def run_attempt(spec: Spec, actions, services: Services, records: Records):
                             control.register_run(data[1]["request_id"], data[1]["run_id"])
                         if hermes_live and data[0] == "reply":
                             control.completed(data[1]["request_id"])
+                        if ollama_reviewer and data[0] == "request":
+                            control.register(data[1]["id"])
+                        if ollama_reviewer and data[0] == "reply":
+                            control.completed_response(data[1]["request_id"], data[1])
                         if monitored_transport and data[0] == "cleanup_started":
                             signal_known = signal_known and data[1].get("signal_time_known") is True
                             if data[1].get("source_time_os_monotonic"):
@@ -547,7 +672,37 @@ def run_attempt(spec: Spec, actions, services: Services, records: Records):
                                 signal_known=signal_known,
                             )
                             records.event(spec.attempt_id, "transport_cleanup", cleanup)
-                            if not (cleanup["local_complete"] and cleanup["upstream_released"]):
+                            if ollama_reviewer and result[1] in {
+                                "captain_activity",
+                                "protected_job",
+                                "night_window",
+                                "window_closed",
+                                "lease_lost",
+                                "35b_eval",
+                                "night_admission_lost",
+                                "priority_unknown",
+                                "memory_pressure",
+                                "mains_lost",
+                                "memory_headroom",
+                                "elapsed_limit",
+                            }:
+                                records.event(
+                                    spec.attempt_id,
+                                    "cancellation",
+                                    {
+                                        "request_ids": cleanup["request_ids"],
+                                        "request_ack": cleanup["local_complete"],
+                                        "server_release_proven": cleanup["upstream_released"],
+                                        "seconds": cleanup["seconds"],
+                                        "signal_at": cancel_os_started,
+                                        "signal_time_known": signal_known,
+                                        "target_met": cleanup["target_met"],
+                                        "reason": result[1],
+                                    },
+                                )
+                            if not cleanup["local_complete"]:
+                                result = ("failed", "reviewer_worker_cleanup_failed", services.clock.now())
+                            elif not cleanup["upstream_released"] and not ollama_reviewer:
                                 reason = (
                                     "hermes_run_ownership_unknown"
                                     if cleanup.get("unknown_request_ids")

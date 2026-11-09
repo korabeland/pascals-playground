@@ -266,6 +266,15 @@ class Tenant:
 
     def prepare(self, command):
         ceiling = self._check()
+        review = self.spec.review
+        calibration = review is not None and review.arm == "calibration"
+        if calibration and len(review.reviewer_models) != 1:
+            raise ValueError("each reviewer calibration job must declare exactly one reviewer model")
+        models = (
+            [tag for tag, _ in review.reviewer_models]
+            if calibration
+            else [tag for tag, _ in self.spec.models]
+        )
         job = {
             "project": "pascals-playground",
             "id": self.spec.attempt_id,
@@ -273,24 +282,31 @@ class Tenant:
             "duration_cap_min": self.spec.limits.elapsed_seconds / 60,
             "estimate_min": self.spec.limits.elapsed_seconds / 60,
             "peak_gb": self.peak_gib,
-            "models": [tag for tag, _ in self.spec.models],
+            "models": models,
             "priority": "playground",
             "on_preempt": "kill-safe",
             "grace_s": 2,
         }
         validated = self.rules.validate({"job": job}, self.spec.attempt_id, ceiling)
-        reference = f"nightshift-build-only:{self.night}:{self.spec.binding()}"
+        route = "reviewer-calibration" if calibration else "build-only"
+        reference = f"nightshift-{route}:{self.night}:{self.spec.binding()}"
         admitted = replace(self.spec, admission_reference=reference)
         self.admitted_binding = admitted.binding()
         return admitted, {"job": validated}
 
     def admits_live(self, spec):
-        """True only for the exact rung-zero night attempt this tenant prepared."""
+        """True only for the exact rung-zero build or reviewer attempt prepared."""
+        review = spec.review
+        supported = review is None or (
+            review.arm == "calibration"
+            and review.builder_requests == 0
+            and len(review.reviewer_models) == 1
+        )
         return bool(
             self.admitted_binding
             and spec.mode == "night"
             and spec.rung == 0
-            and spec.review is None
+            and supported
             and spec.binding() == self.admitted_binding
         )
 

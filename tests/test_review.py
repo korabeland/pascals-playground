@@ -750,6 +750,8 @@ def test_screenshots__withheld_until_reviewer_calibrated(review_rig, tmp_path):
     assert "not a trust decision" in calibration["written_grade"]
     assert calibration["review"]["calibration"]["caught"] == 6
     assert calibration["review"]["calibration"]["score_kind"] == "automatic_word_match"
+    calibration_requests = [e for e in events(calibration, "request") if e.get("role") == "reviewer"]
+    assert calibration_requests and all(not e.get("images") for e in calibration_requests)
     assert (
         "calibration:reviewer=qwen3.6:35b@digest-35b:profile=reviewer-instructions-v1"
         in eval_row(calibration)["condition"]
@@ -801,7 +803,7 @@ def cases(*, missing=()):
         out.append(
             {
                 "name": name,
-                "files": dict(PAGE),
+                "files": dict(PAGE, **{"scene.js": f"draw() /* fixture {name} */"}),
                 "checks": {finding.split(".")[0]: False, "C1": True},
                 "findings": [finding],
                 "screenshots": [{"path": f"/private/{name}.png", "sha256": name, "seed": 42}],
@@ -848,8 +850,8 @@ def test_calibration__five_of_six_bar__boundary(review_rig, wrong, caught, kind)
     assert record["review"]["calibration"]["caught"] == caught
     assert record["identity"]["scored"] is False
     assert record["review"]["calibration"]["passed"] == (caught >= 5)
-    images = [e.get("images") for e in events(record, "request")]
-    assert all(len(i) == 1 for i in images)
+    images = [e.get("images", []) for e in events(record, "request")]
+    assert all(not i for i in images)
 
 
 def test_calibration__grade_reports_fixture_result_without_checker_claim(review_rig):

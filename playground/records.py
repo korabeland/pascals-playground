@@ -382,17 +382,28 @@ class Records:
                 earlier_review.get("arm") == "full" and earlier_review.get("mode", {}).get("mode") == "full"
             )
             earlier_arm_identity = (
-                earlier_review.get("arm"),
-                tuple(tuple(model) for model in (
-                    earlier_review.get("comparison_reviewer_models") or ()
+                (
+                    earlier_review.get("arm"),
+                    tuple(
+                        tuple(model)
+                        for model in (
+                            earlier_review.get("comparison_reviewer_models") or ()
+                            if earlier_review.get("arm") == "solo"
+                            else earlier_review.get("reviewer_models") or ()
+                        )
+                    ),
+                    earlier_review.get("comparison_reviewer_profile_hash")
                     if earlier_review.get("arm") == "solo"
-                    else earlier_review.get("reviewer_models") or ()
-                )),
-                earlier_review.get("comparison_reviewer_profile_hash")
-                if earlier_review.get("arm") == "solo"
-                else earlier_review.get("reviewer_profile_hash"),
-            ) if earlier_review.get("arm") in ("full", "solo") else None
-            if arm_identity is not None and earlier_arm_identity == arm_identity and earlier.get("task_identity") == task:
+                    else earlier_review.get("reviewer_profile_hash"),
+                )
+                if earlier_review.get("arm") in ("full", "solo")
+                else None
+            )
+            if (
+                arm_identity is not None
+                and earlier_arm_identity == arm_identity
+                and earlier.get("task_identity") == task
+            ):
                 raise Stop("comparison_attempt_used", "setup_failure")
             earlier_seed = recorded_seed(earlier_record["model_and_profile"].get("applied", ()))
             if (

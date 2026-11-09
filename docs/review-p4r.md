@@ -93,9 +93,9 @@ Eval exports keep the arm and reviewer model in the `condition` column.
 
 Nightly scheduling and reservation rules belong to
 [nightshift-p4.md](nightshift-p4.md). Paired arms on the same task open with the
-same builder request, so each comparison arm uses its own recorded seed. The
-seed is stored with the attempt and exported in the `seed` column. The arm is
-included in the eval condition. Each comparison arm gets one
+same builder request, so each comparison arm uses its own distinct recorded
+seed. The seed is stored with the attempt and exported in the `seed` column. The
+arm is included in the eval condition. Each comparison arm gets one
 attempt per task per night. A second attempt for that arm and task is refused
 before any request, even when it changes the seed or adds error feedback.
 Different reviewer identities are separate arms. Comparison attempts are never

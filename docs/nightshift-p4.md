@@ -26,8 +26,10 @@ before reservation do not consume an attempt. Each attempt keeps the 120-minute
 night cap, and the tenant still refuses work while captain work is pending or
 active. After any failed attempt at a
 rung, a night retry of that rung needs non-empty `previous_errors` that differ
-from the last failed attempt, whether that attempt ran by day or night. Repeating
-the same inputs is refused. A Nightshift retry cannot bypass the reservation.
+from the last failed attempt, whether that attempt ran by day or night. P4R
+comparison samples instead allow one attempt per arm and task each night, with
+no retry inside the sample; see [review-p4r.md](review-p4r.md). Repeating the
+same inputs is refused. A Nightshift retry cannot bypass the reservation.
 
 The tenant defaults to a read-only schedule reader that runs
 `python3 -m nightshift.occupancy` in the explicitly configured

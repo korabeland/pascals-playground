@@ -2,17 +2,17 @@
 
 Overnight build experiments made by Pascal, a Hermes agent, using only local models.
 
-Pascal researches and proposes builds. Each approved build becomes a rung on a ladder of increasingly hard challenges. Pascal makes up to three sequential attempts of at most 120 minutes per night, inside Nightshift's window with captain work always first, and daytime attempts need Korab's approval each time. A checker that runs separately from Pascal judges whether the result works. The point where Pascal starts failing is the measure of what the local models can do.
+Pascal researches and proposes builds. Each approved build becomes a rung on a ladder of increasingly hard challenges. Attempts run inside Nightshift's window with captain work always first, and daytime attempts need Korab's approval each time. The live P5 builder gets one attempt of at most 120 minutes per night; [its contract](docs/p5-live.md) owns the live limits. A checker that runs separately from Pascal judges whether the result works. The point where Pascal starts failing is the measure of what the local models can do.
 
 The first track is interactive 3D web pages, run locally only.
 
 ## Status
 
-Phase 1 implements the runner and its safety rails. Phase 2 connects the frozen Pascal adapter to a loopback mock gateway and mock model. The runner allows only that staged adapter and the in-process fake. The P4 schedule reader can invoke Nightshift's read-only occupancy collector from an explicitly configured checkout; it cannot submit jobs. No model is loaded or called. Daytime inference stays disabled. There is no page builder or publishing path.
+Phase 1 implements the runner and its safety rails. Phase 2 connects the frozen Pascal adapter to a loopback mock gateway and mock model. Stage 5 adds an authenticated Hermes gateway route for admitted rung-zero night attempts. The route uses the explicit frozen profile and is refused during the day or without tenant admission. Daytime inference stays disabled. There is no publishing path.
 
 Phase 3 adds the frozen Three.js shelf, eight compact read-only skills, an independent local browser checker and a staged page template. Browser checks use an explicitly configured existing local host, with private screenshots and JSON results. GitHub-hosted CI runs the non-browser suite; browser coverage requires the approved local host. The contracts and proof limits are in [docs/checker-p3.md](docs/checker-p3.md).
 
-Phase 4 adds a build-only Nightshift tenant, private terminal reports and an optional Playground-only evals CSV. Job preparation uses Nightshift's validator and admission rules with synthetic services during verification. It cannot submit jobs. Live captain-priority enforcement needs separate Nightshift work before deployment. The contract and proof limits are in [docs/nightshift-p4.md](docs/nightshift-p4.md).
+Phase 4 adds a Nightshift tenant, private terminal reports and an optional Playground-only evals CSV. Stage 5 adds a live builder route restricted to rung-zero night work admitted by that tenant, plus explicit submission through Nightshift's own command at Playground priority. It uses the named Hermes `playground` profile and fails closed if the live API exposes tools outside the frozen profile. Tests use fake gateway and submit endpoints only. See [the P5 live path](docs/p5-live.md) for its contract and proof limits.
 
 Phase 4R adds the review loop. A local reviewer, in its own fresh conversation, coaches the builder inside an attempt with a plain-words diagnosis and one next step; the deterministic checker stays the only pass/fail gate. It adds solo baselines, reviewer calibration against P3's broken fixtures and scoring that keeps each arm and reviewer model apart. It is built and tested against fake builder and reviewer models only. The contract and proof limits are in [docs/review-p4r.md](docs/review-p4r.md).
 

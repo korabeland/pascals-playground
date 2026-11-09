@@ -203,7 +203,9 @@ class Records:
             },
             "time": {"start": times(now), "end": None, "interruption": None},
             "resources": {
-                "envelope_gib": {"reserve": 4, "browser_tools": 4, "model_growth": 6},
+                "headroom_gib": {"reserve": 4, "browser_tools": 4, "model_growth": 6, "total": 14},
+                "own_process_limit_gib": 10,
+                "builder_peak_gib": None,
                 "limits": asdict(spec.limits),
                 "trace": [],
                 "peak_own_gib": 0,
@@ -232,7 +234,7 @@ class Records:
         with self.connect() as db:
             db.execute("INSERT INTO attempts(id,start) VALUES (?,?)", (spec.attempt_id, encode(record)))
 
-    def reserve(self, spec, now, checker_version=None):
+    def reserve(self, spec, now, checker_version=None, *, transport_mode=None):
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
             if self._has_unreleased_staged_request(db, spec.attempt_id):
@@ -244,7 +246,7 @@ class Records:
             failures = 0
             actual_review_mode = self.review_mode(spec, terminal_records, checker_version)
             if spec.mode == "night":
-                self._reserve_night(db, spec, now, actual_review_mode)
+                self._reserve_night(db, spec, now, actual_review_mode, transport_mode=transport_mode)
             comparison_counts = {}
             full_cohort = cohort_key_for_spec(spec, checker_version, "full", arm="full")
             solo_cohort = cohort_key_for_spec(spec, checker_version, "solo", arm="solo")
@@ -331,7 +333,7 @@ class Records:
                 )
         return actual_review_mode
 
-    def _reserve_night(self, db, spec, now, actual_review_mode=None):
+    def _reserve_night(self, db, spec, now, actual_review_mode=None, *, transport_mode=None):
         """Up to NIGHT_ATTEMPTS sequential attempts per Eastern night (D12).
 
         Attempts never overlap: another attempt whose supervisor still holds
@@ -345,6 +347,15 @@ class Records:
         rows = db.execute(
             "SELECT key,id FROM reservations WHERE key LIKE ?", ("night:" + night + "%",)
         ).fetchall()
+        live_p5 = transport_mode == "hermes-night-live"
+        prior_live = any(
+            json.loads(value).get("kind") == "network_policy"
+            and json.loads(value).get("data", {}).get("mode") == "hermes-night-live"
+            for _, attempt_id in rows
+            for (value,) in db.execute("SELECT event FROM events WHERE id=?", (attempt_id,))
+        )
+        if live_p5 and prior_live:
+            raise Stop("night_used", "setup_failure")
         if len(rows) >= NIGHT_ATTEMPTS:
             raise Stop("night_used", "setup_failure")
         used = {attempt for _, attempt in rows}
@@ -482,7 +493,8 @@ class Records:
                 for (value,) in db.execute("SELECT event FROM events WHERE id=? ORDER BY seq", (attempt_id,))
             ]
             staged = any(
-                event["kind"] == "network_policy" and event["data"].get("mode") == "staged-pascal-mock-only"
+                event["kind"] == "network_policy"
+                and event["data"].get("mode") in ("staged-pascal-mock-only", "hermes-night-live")
                 for event in events
             )
             requested = any(event["kind"] == "request" for event in events)
@@ -556,6 +568,8 @@ class Records:
             elif kind == "network_policy":
                 if "mode" in data:
                     record["local_only_proof"]["mode"] = data["mode"]
+                if data.get("mode") == "hermes-night-live":
+                    record["resources"]["builder_peak_gib"] = data["builder_peak_gib"]
                 record["local_only_proof"]["network_log"].append(data)
             elif kind == "tool_started":
                 record["local_only_proof"]["tool_policies"].append(data)
@@ -745,7 +759,10 @@ class Records:
             try:
                 with self.claim(attempt_id):
                     record = self.read(attempt_id)
-                    staged = record["local_only_proof"]["mode"] == "staged-pascal-mock-only"
+                    staged = record["local_only_proof"]["mode"] in (
+                        "staged-pascal-mock-only",
+                        "hermes-night-live",
+                    )
                     unproven = (
                         staged
                         and record["resources"]["requests"] > 0

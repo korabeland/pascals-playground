@@ -404,11 +404,12 @@ class ReviewLoop:
 
     def build(self, attempt, state, round_no):
         review, limits = attempt.spec.review, attempt.spec.limits
+        builder_steps = review.builder_steps if review is not None else 4
         before = {name: sha(content) for name, content in state.files.items()}
         reads, tools, skills, problems, pack_tokens = {}, [], [], [], []
         had_note = state.note is not None
-        for step in range(1, review.builder_steps + 1):
-            pack = self.builder_pack(attempt.spec, state, round_no, step, reads)
+        for step in range(1, builder_steps + 1):
+            pack = BuilderOnlyLoop.builder_pack(attempt.spec, state, round_no, step, reads)
             pack_tokens.append(tokens(pack))
             reply = attempt.request(Request(pack), role="builder", cap=reply_cap(limits, pack))
             action, problem = parse_builder(reply.text)
@@ -418,14 +419,14 @@ class ReviewLoop:
             for raw_path in action["read"]:
                 path = normalize_relative(raw_path)
                 normalized_path = path or raw_path
-                ok, result = self.tool(attempt, Tool("read", normalized_path), path is not None)
+                ok, result = BuilderOnlyLoop.tool(attempt, Tool("read", normalized_path), path is not None)
                 tools.append({"operation": "read", "path": normalized_path, "ok": ok})
                 reads[normalized_path] = result.get("content", "") if ok else "error: " + result["error"]
                 if ok and (name := skill_name(path)) and name not in skills:
                     skills.append(name)
             for raw_path, content in action["write"].items():
                 path = normalize_relative(raw_path)
-                ok, result = self.tool(
+                ok, result = BuilderOnlyLoop.tool(
                     attempt, Tool("write", path or raw_path, content), path is not None and writable(path)
                 )
                 tools.append({"operation": "write", "path": path or raw_path, "ok": ok})
@@ -446,6 +447,68 @@ class ReviewLoop:
             "had_note": had_note,
             "pack_tokens": pack_tokens,
         }
+
+    @staticmethod
+    def screenshots(summary, trusted):
+        if not trusted:
+            return ()
+        root = Path(summary["private_round"]).parent if summary.get("private_round") else None
+        pictures = []
+        for item in summary.get("screenshots", [])[:SCREENSHOTS]:
+            path = item.get("path")
+            if root is not None and path:
+                path = str(root / path)
+            pictures.append(dict(item, path=path))
+        return tuple(pictures)
+
+    def review(self, attempt, state, round_no, summary, trusted):
+        images = self.screenshots(summary, trusted)
+        pack = reviewer_pack(
+            brief=attempt.spec.brief,
+            files=state.files,
+            checks=state.checks,
+            findings=state.findings,
+            screenshots=images,
+            round_no=round_no,
+        )
+        note, status = ask_reviewer(attempt, pack, images, state.reviewer_prompts)
+        attempt.emit(
+            "review_note",
+            {
+                "round": round_no,
+                "status": status,
+                "note": note,
+                "screenshots": {"given": len(images), "trusted": trusted},
+                "pack_tokens": tokens(pack),
+            },
+        )
+        return note, status
+
+
+class BuilderOnlyLoop:
+    """Apply one builder turn through the same confined tools and checker."""
+
+    builder_only = True
+
+    def drive(self, attempt):
+        if attempt.spec.review is not None:
+            raise Stop("builder_only_review_forbidden", "setup_failure")
+        state = LoopState()
+        builder = ReviewLoop()
+        build = builder.build(attempt, state, 1)
+        attempt.guard.check(request=True)
+        checks = attempt.check_page()
+        passed = all(checks.values())
+        attempt.emit(
+            "builder_only",
+            {
+                "changed": build["changed"],
+                "tools_called": build["tools"],
+                "problems": build["problems"],
+                "checker_passed": passed,
+            },
+        )
+        return ("passed", "code_checks_passed") if passed else ("failed", "code_check_failed")
 
     @staticmethod
     def tool(attempt, action, allowed):
@@ -497,42 +560,6 @@ class ReviewLoop:
             entries,
             header=f"PLAYGROUND BUILDER PACK v1 round {round_no} step {step}",
         )
-
-    @staticmethod
-    def screenshots(summary, trusted):
-        if not trusted:
-            return ()
-        root = Path(summary["private_round"]).parent if summary.get("private_round") else None
-        pictures = []
-        for item in summary.get("screenshots", [])[:SCREENSHOTS]:
-            path = item.get("path")
-            if root is not None and path:
-                path = str(root / path)
-            pictures.append(dict(item, path=path))
-        return tuple(pictures)
-
-    def review(self, attempt, state, round_no, summary, trusted):
-        images = self.screenshots(summary, trusted)
-        pack = reviewer_pack(
-            brief=attempt.spec.brief,
-            files=state.files,
-            checks=state.checks,
-            findings=state.findings,
-            screenshots=images,
-            round_no=round_no,
-        )
-        note, status = ask_reviewer(attempt, pack, images, state.reviewer_prompts)
-        attempt.emit(
-            "review_note",
-            {
-                "round": round_no,
-                "status": status,
-                "note": note,
-                "screenshots": {"given": len(images), "trusted": trusted},
-                "pack_tokens": tokens(pack),
-            },
-        )
-        return note, status
 
 
 def ask_reviewer(attempt, pack, images, seen):

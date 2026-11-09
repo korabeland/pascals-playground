@@ -109,7 +109,7 @@ class FakeAdmission:
 
 @pytest.fixture
 def tenant_rig(rig):
-    def make(*, at=None, state_changes=(), rules=None, attempt_id="night-1", rung=1):
+    def make(*, at=None, state_changes=(), rules=None, attempt_id="night-1", rung=1, peak_gib=2):
         start = at or datetime(2026, 11, 5, 22, tzinfo=EASTERN)
         clock = FakeClock(start)
         spec = Spec(
@@ -134,7 +134,7 @@ def tenant_rig(rig):
                     state = replace(state, **changes)
             return state
 
-        tenant = Tenant(clock, FakeHost(clock), rules or FakeAdmission(), schedule, spec, peak_gib=2)
+        tenant = Tenant(clock, FakeHost(clock), rules or FakeAdmission(), schedule, spec, peak_gib=peak_gib)
         gateway = FakeGateway(clock, spec.profile_hash, spec.models, ("stall",))
 
         def run():

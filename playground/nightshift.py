@@ -151,9 +151,9 @@ def job_toml(data):
 class NightshiftRules:
     """Explicit read-only access to Nightshift's actual validator and admission.
 
-    Caller supplies configuration, clock and an Ollama-compatible client. In P4
-    the client must be fake. Constructing this object does not read live state;
-    gather() does use Nightshift's configured readers. There is no submit API.
+    Caller supplies configuration, clock and an Ollama-compatible client.
+    Constructing this object does not read live state; gather() uses Nightshift's
+    configured readers.
     """
 
     def __init__(self, config, clock, client):
@@ -177,9 +177,8 @@ class Tenant:
     """Rechecked at preparation, runner admission, and every running poll.
 
     schedule() and rules are injected service boundaries. A successful prepare
-    returns data only. It neither reserves a queue position nor authorizes live
-    submission. Nightshift still needs atomic subordinate-priority support before
-    this tenant can go live.
+    returns data only. Live submission is explicit and goes through Nightshift's
+    own submit command.
     """
 
     def __init__(self, clock, host, rules, schedule=None, spec=None, *, peak_gib):
@@ -188,8 +187,8 @@ class Tenant:
         spec.validate()
         if spec.mode != "night":
             raise ValueError("Nightshift accepts night attempts only")
-        if not math.isfinite(peak_gib) or not 1 <= peak_gib <= 2 or spec.limits.tool_gib > peak_gib:
-            raise ValueError("P4 build trials declare 1-2 GiB")
+        if not math.isfinite(peak_gib) or not 1 <= peak_gib <= 30 or spec.limits.tool_gib > peak_gib:
+            raise ValueError("Playground jobs declare 1-30 GiB")
         approval = spec.approval
         if (
             not approval
@@ -204,6 +203,7 @@ class Tenant:
         self.clock, self.host, self.rules = clock, host, rules
         self.schedule = schedule if schedule is not None else lambda: read_schedule(monotonic=clock.monotonic)
         self.spec, self.peak_gib = spec, peak_gib
+        self.admitted_binding = None
         local = clock.now().astimezone(EASTERN)
         self.night = night_key(local)
         self.deadline = local.replace(hour=6, minute=0, second=0, microsecond=0)
@@ -274,12 +274,56 @@ class Tenant:
             "estimate_min": self.spec.limits.elapsed_seconds / 60,
             "peak_gb": self.peak_gib,
             "models": [tag for tag, _ in self.spec.models],
+            "priority": "playground",
             "on_preempt": "kill-safe",
             "grace_s": 2,
         }
         validated = self.rules.validate({"job": job}, self.spec.attempt_id, ceiling)
         reference = f"nightshift-build-only:{self.night}:{self.spec.binding()}"
-        return replace(self.spec, admission_reference=reference), {"job": validated}
+        admitted = replace(self.spec, admission_reference=reference)
+        self.admitted_binding = admitted.binding()
+        return admitted, {"job": validated}
+
+    def admits_live(self, spec):
+        """True only for the exact rung-zero night attempt this tenant prepared."""
+        return bool(
+            self.admitted_binding
+            and spec.mode == "night"
+            and spec.rung == 0
+            and spec.review is None
+            and spec.binding() == self.admitted_binding
+        )
+
+    def submit(self, command, records_root, nightshift_checkout, config_path, *, runner=subprocess.run):
+        """Submit a validated one-off job through Nightshift using private scratch."""
+        checkout = Path(nightshift_checkout).resolve(strict=True)
+        config = Path(config_path).resolve(strict=True)
+        root = Path(records_root).resolve(strict=True)
+        if not checkout.is_dir() or not root.is_dir() or not config.is_file():
+            raise ValueError("explicit Nightshift checkout, config, and records directory required")
+        if os.stat(root).st_mode & 0o077:
+            raise ValueError("records directory must be private")
+        spec, data = self.prepare(command)
+        job_file = root / f".nightshift-{self.spec.attempt_id}.toml"
+        fd = os.open(job_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        try:
+            with os.fdopen(fd, "wb") as stream:
+                stream.write(job_toml(data).encode())
+                stream.flush()
+                os.fsync(stream.fileno())
+            result = runner(
+                ["python3", "-m", "nightshift.submit", str(job_file), "--config", str(config)],
+                cwd=checkout,
+                capture_output=True,
+                text=True,
+                timeout=20,
+                check=False,
+            )
+            if result.returncode != 0:
+                raise RuntimeError("Nightshift rejected the Playground submission")
+            return spec, result.stdout
+        finally:
+            job_file.unlink(missing_ok=True)
 
     def memory(self):
         return self.host.memory()

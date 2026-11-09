@@ -55,11 +55,11 @@ def ollama_server():
         def log_message(self, *_args):
             pass
 
-        def _send(self, status, payload):
+        def _send(self, status, payload, declared_length=None):
             data = payload if isinstance(payload, bytes) else json.dumps(payload).encode()
             self.send_response(status)
             self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Content-Length", str(len(data) if declared_length is None else declared_length))
             self.end_headers()
             try:
                 self.wfile.write(data)
@@ -112,7 +112,13 @@ def ollama_server():
                 self.close_connection = True
                 return
             if response.get("raw") is not None:
-                self._send(response.get("status", 200), response["raw"])
+                self._send(
+                    response.get("status", 200),
+                    response["raw"],
+                    response.get("declared_length"),
+                )
+                if response.get("declared_length") is not None:
+                    self.close_connection = True
             else:
                 self._send(response.get("status", 200), response["body"])
             if state.change_digest_after_chat:
@@ -197,6 +203,16 @@ def test_ollama_reviewer__disconnect_timeout_is_a_soft_miss(ollama_server):
 def test_ollama_reviewer__dropped_connection_is_a_soft_miss(ollama_server):
     state, endpoint = ollama_server
     state.drop = True
+
+    result = request(client(endpoint), "fixture-1")
+
+    assert result.problem == "reviewer_connection_lost"
+    assert result.transport_complete is False
+
+
+def test_ollama_reviewer__truncated_content_length_is_a_soft_miss(ollama_server):
+    state, endpoint = ollama_server
+    state.responses.append({"raw": b'{"model":"' + MODEL.encode() + b'"}', "declared_length": 100})
 
     result = request(client(endpoint), "fixture-1")
 

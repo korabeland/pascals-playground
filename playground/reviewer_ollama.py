@@ -95,6 +95,14 @@ class OllamaReviewer:
                 raise TimeoutError("reviewer request deadline expired")
             sock.settimeout(remaining)
             response = connection.getresponse()
+            content_length = response.getheader("Content-Length")
+            if content_length is not None:
+                try:
+                    content_length = int(content_length)
+                except ValueError as exc:
+                    raise ValueError("invalid reviewer response length") from exc
+                if content_length < 0 or content_length > MAX_RESPONSE_BYTES:
+                    raise ValueError("reviewer response exceeds the byte limit")
             chunks = bytearray()
             while True:
                 remaining = self.timeout if deadline is None else min(self.timeout, deadline - time.monotonic())
@@ -107,6 +115,8 @@ class OllamaReviewer:
                 chunks.extend(chunk)
                 if len(chunks) > MAX_RESPONSE_BYTES:
                     raise ValueError("reviewer response exceeds the byte limit")
+            if content_length is not None and len(chunks) != content_length:
+                raise http.client.IncompleteRead(bytes(chunks), content_length - len(chunks))
             if deadline is not None and time.monotonic() >= deadline:
                 raise TimeoutError("reviewer request deadline expired")
             status, data = response.status, bytes(chunks)
@@ -214,7 +224,7 @@ class OllamaReviewer:
                     )
         except (TimeoutError, socket.timeout):
             self._store(request_id, "request_timeout", complete=False)
-        except (ConnectionError, ConnectionResetError, BrokenPipeError):
+        except (http.client.HTTPException, ConnectionError, ConnectionResetError, BrokenPipeError):
             self._store(request_id, "reviewer_connection_lost", complete=False)
         except OSError:
             self._store(request_id, "reviewer_connection_lost", complete=False)

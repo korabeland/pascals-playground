@@ -274,6 +274,9 @@ class Records:
                 )
 
             comparison_complete = sample_complete(sample_base, reviewer_identity)
+            is_comparison_sample = spec.review is not None and (
+                spec.review.arm == "solo" or actual_review_mode == "full"
+            )
             failed_retries = []
             for record in terminal_records:
                 if record["outcome"]["kind"] == "upstream_release_unproven" and not self._has_release_receipt(
@@ -299,6 +302,7 @@ class Records:
                     failures += 1
                 if (
                     spec.mode == "night"
+                    and not is_comparison_sample
                     and record["identity"]["rung"] == spec.rung
                     and record["outcome"]["status"] == "failed"
                     and not _record_is_comparison_sample(record)
@@ -309,9 +313,6 @@ class Records:
                 previous_errors = previous["brief_and_inputs"].get("previous_errors", [])
                 if not spec.previous_errors or list(spec.previous_errors) == previous_errors:
                     raise Stop("retry_correction_required", "setup_failure")
-            is_comparison_sample = spec.review is not None and (
-                spec.review.arm == "solo" or actual_review_mode == "full"
-            )
             if spec.rung > 0 and failures >= 3 and (comparison_complete or not is_comparison_sample):
                 raise Stop("rung_paused", "setup_failure")
             if spec.mode == "day":
@@ -354,12 +355,18 @@ class Records:
         )
         arm_identity = comparison_arm_identity(spec.review) if is_comparison_sample else None
         task = task_identity(spec.brief, spec.parent_bundle_hash)
+        seed = recorded_seed(spec.effective_settings)
+        if is_comparison_sample and (seed is None or seed == ""):
+            raise Stop("comparison_seed_required", "setup_failure")
         for (value,) in db.execute(
             "SELECT start FROM attempts WHERE id IN (%s)" % ",".join("?" * len(used)), tuple(used)
         ):
             earlier_record = json.loads(value)
             earlier = earlier_record["brief_and_inputs"]
             earlier_review = earlier_record.get("review") or {}
+            earlier_is_comparison = earlier_review.get("arm") == "solo" or (
+                earlier_review.get("arm") == "full" and earlier_review.get("mode", {}).get("mode") == "full"
+            )
             earlier_arm_identity = (
                 earlier_review.get("arm"),
                 tuple(tuple(model) for model in (
@@ -373,6 +380,14 @@ class Records:
             ) if earlier_review.get("arm") in ("full", "solo") else None
             if arm_identity is not None and earlier_arm_identity == arm_identity and earlier.get("task_identity") == task:
                 raise Stop("comparison_attempt_used", "setup_failure")
+            earlier_seed = recorded_seed(earlier_record["model_and_profile"].get("applied", ()))
+            if (
+                arm_identity is not None
+                and earlier_is_comparison
+                and earlier.get("task_identity") == task
+                and earlier_seed == seed
+            ):
+                raise Stop("comparison_seed_reused", "setup_failure")
             if earlier.get("inputs_key") == repeat or (
                 opening is not None and earlier.get("builder_request_key") == opening
             ):

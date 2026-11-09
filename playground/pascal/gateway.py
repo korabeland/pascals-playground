@@ -119,10 +119,7 @@ class Gateway:
     def begin(self, request_id, prompt, cap, deadline):
         if not isinstance(request_id, str) or not request_id or len(request_id) > 200:
             raise ValueError("invalid request id")
-        if (
-            not math.isfinite(deadline)
-            or not time.monotonic() < deadline <= time.monotonic() + 120
-        ):
+        if not math.isfinite(deadline) or not time.monotonic() < deadline <= time.monotonic() + 120:
             raise ValueError("invalid request deadline")
         payload = {
             "owner": self.owner,
@@ -138,11 +135,7 @@ class Gateway:
                     raise ValueError("request id cannot be reused")
                 if any(
                     not p.finished.is_set()
-                    or not (
-                        p.reply is not None
-                        and not p.cancel_requested.is_set()
-                        or p.released.is_set()
-                    )
+                    or not (p.reply is not None and not p.cancel_requested.is_set() or p.released.is_set())
                     for p in self.pending.values()
                 ):
                     raise RuntimeError("one Playground request at a time")
@@ -155,13 +148,9 @@ class Gateway:
                             raise RuntimeError("staged gateway identity drift")
                         known, closed, _ = self.activity.state()
                         if not known or closed or pending.cancel_requested.is_set():
-                            raise RuntimeError(
-                                "activity closed before upstream dispatch"
-                            )
+                            raise RuntimeError("activity closed before upstream dispatch")
                         self._remaining(deadline)
-                        result = self._exchange(
-                            "POST", "/playground/v1/requests", payload, pending
-                        )
+                        result = self._exchange("POST", "/playground/v1/requests", payload, pending)
                         if not pending.cancel_requested.is_set():
                             self._remaining(deadline)
                             if (
@@ -249,9 +238,7 @@ class Gateway:
             for thread in (pending.thread, pending.control):
                 if thread:
                     thread.join(max(0, until - time.monotonic()))
-        return all(
-            p.finished.is_set() and p.released.is_set() for p in self.pending.values()
-        )
+        return all(p.finished.is_set() and p.released.is_set() for p in self.pending.values())
 
 
 class HermesGateway:
@@ -387,15 +374,16 @@ class HermesGateway:
                 if self.run_id_callback is not None:
                     self.run_id_callback(request_id, run_id)
                 while time.monotonic() < deadline and not pending.cancel_requested.is_set():
-                    status = self._exchange(
-                        "GET", "/v1/runs/" + quote(run_id, safe=""), timeout=0.25
-                    )
+                    status = self._exchange("GET", "/v1/runs/" + quote(run_id, safe=""), timeout=0.25)
                     state = status.get("status")
                     if state in self.TERMINAL:
                         if state != "completed":
                             raise RuntimeError("Hermes run did not complete")
                         runtime = status.get("runtime", {})
-                        if runtime.get("provider") != payload["provider"] or runtime.get("model") != payload["model"]:
+                        if (
+                            runtime.get("provider") != payload["provider"]
+                            or runtime.get("model") != payload["model"]
+                        ):
                             raise RuntimeError("Hermes served a different model or provider")
                         output, usage = status.get("output"), status.get("usage", {})
                         tokens = usage.get("output_tokens") if isinstance(usage, dict) else None

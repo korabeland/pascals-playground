@@ -9,9 +9,7 @@ class StagedIntegration:
     def __init__(self, source, destination, host, mock_endpoint, mock_identity):
         self.profile = Profile(source).stage(destination)
         self.activity = Activity()
-        self.gateway = Gateway(
-            self.profile, self.activity, mock_endpoint, mock_identity
-        )
+        self.gateway = Gateway(self.profile, self.activity, mock_endpoint, mock_identity)
         self.host = PriorityHost(host, self.activity)
         self.monitor = Monitor(self.activity)
 

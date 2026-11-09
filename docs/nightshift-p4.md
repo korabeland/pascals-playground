@@ -9,7 +9,9 @@ an offline trial envelope, not a measured budget for a real model.
 Nightshift job dictionary. `job_toml(data)` renders the inline `[job]` table in
 memory. Neither function writes a job file or executes the command. Tests use
 `/usr/bin/false` as an inert command declaration; they never execute that job.
-There is no production launch command or submission switch in P4.
+P4 has no production launch command or submission switch. P5 later added explicit
+submission through Nightshift's own command; see [p5-live.md](p5-live.md) for the
+live path and its limits.
 
 A captain approval binds the rung, brief, model digests, profile, limits and other
 work inputs through `rung_binding(spec)`. It excludes retry feedback and the
@@ -105,13 +107,10 @@ admission calculation with stale watchdog, stop-admitting and dawn inputs.
 
 ## Separate Nightshift work required before live use
 
-The reviewed Nightshift checkout orders work first come, first served, rejects a
-`priority` field, carries one-off jobs forward and retries failures. A snapshot
-check inside Playground cannot make submission and subsequent captain arrivals
-atomic with that queue. Nightshift therefore needs its own subordinate tenant
-selection and preemption support before deployment. It must keep captain work
-ahead of Playground without moving or evicting captain jobs. Nightshift's
-read-only occupancy collector supplies the complete occupancy and dawn data
-that the Playground reader consumes. Neither the collector nor this reader makes
-queue selection and captain arrivals atomic, and Playground still has no way to
-submit a job. P5–P7 and R17 remain separate approval gates.
+This P4 offline proof did not submit jobs or prove queue ordering. P5 adds
+explicit submission through Nightshift, but this document does not certify that
+the queue keeps captain work ahead of Playground after a later captain arrival.
+Nightshift's read-only occupancy collector supplies the occupancy and dawn data
+that the Playground reader consumes. See [p5-live.md](p5-live.md) for the current
+submission contract and its proof limits. P6, P7 and R17 remain separate approval
+gates.

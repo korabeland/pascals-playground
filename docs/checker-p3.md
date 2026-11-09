@@ -1,6 +1,6 @@
 # P3: frozen shelf and independent browser checker
 
-P3 stages the approved shelf, eight compact instruction texts, a deterministic checker and a local page template. It enables no model transport, live Pascal profile, queue submission or publication. P4's offline tenant and reports remain separate. P5 to P7 remain unapproved.
+P3 stages the approved shelf, eight compact instruction texts, a deterministic checker and a local page template. It enables no model transport, live Pascal profile, queue submission or publication. P4's offline tenant and reports remain separate. P5's later live route is documented in [p5-live.md](p5-live.md); P6 and P7 remain outside this guide.
 
 ## Shelf and builder boundary
 

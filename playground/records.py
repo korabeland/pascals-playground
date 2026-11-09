@@ -348,7 +348,13 @@ class Records:
             "SELECT key,id FROM reservations WHERE key LIKE ?", ("night:" + night + "%",)
         ).fetchall()
         live_p5 = transport_mode == "hermes-night-live"
-        if live_p5 and rows:
+        prior_live = any(
+            json.loads(value).get("kind") == "network_policy"
+            and json.loads(value).get("data", {}).get("mode") == "hermes-night-live"
+            for _, attempt_id in rows
+            for (value,) in db.execute("SELECT event FROM events WHERE id=?", (attempt_id,))
+        )
+        if live_p5 and prior_live:
             raise Stop("night_used", "setup_failure")
         if len(rows) >= NIGHT_ATTEMPTS:
             raise Stop("night_used", "setup_failure")

@@ -401,11 +401,31 @@ def test_night_slots__p5_live_attempt_is_single_use(rig):
     live = replace(spec(rig.now), admission_reference="nightshift-build-only:2026-11-08:binding")
     rig.store.start(live, rig.now)
     rig.store.reserve(live, rig.now, transport_mode="hermes-night-live")
+    rig.store.event(
+        live.attempt_id,
+        "network_policy",
+        {"mode": "hermes-night-live", "builder_peak_gib": 30},
+    )
     rig.store.finish(live.attempt_id, rig.now, "failed", "synthetic_failure")
     later = replace(live, attempt_id="p5-second", previous_errors=("corrected",))
     rig.store.start(later, rig.now)
     with pytest.raises(Stop, match="night_used"):
         rig.store.reserve(later, rig.now, transport_mode="hermes-night-live")
+
+
+def test_night_slots__fake_attempt_does_not_consume_p5_live_slot(rig):
+    fake = replace(
+        spec(rig.now, "fake-before-live"),
+        brief="fake attempt before live",
+        admission_reference="nightshift-build-only:fake-tenant",
+    )
+    rig.store.start(fake, rig.now)
+    rig.store.reserve(fake, rig.now)
+    rig.store.finish(fake.attempt_id, rig.now, "passed", "code_checks_passed")
+
+    live = replace(spec(rig.now, "live-after-fake"), admission_reference="nightshift-build-only:live")
+    rig.store.start(live, rig.now)
+    rig.store.reserve(live, rig.now, transport_mode="hermes-night-live")
 
 
 def test_recovery__abandoned_hermes_request_requires_release_proof(rig):

@@ -448,6 +448,42 @@ class ReviewLoop:
             "pack_tokens": pack_tokens,
         }
 
+    @staticmethod
+    def screenshots(summary, trusted):
+        if not trusted:
+            return ()
+        root = Path(summary["private_round"]).parent if summary.get("private_round") else None
+        pictures = []
+        for item in summary.get("screenshots", [])[:SCREENSHOTS]:
+            path = item.get("path")
+            if root is not None and path:
+                path = str(root / path)
+            pictures.append(dict(item, path=path))
+        return tuple(pictures)
+
+    def review(self, attempt, state, round_no, summary, trusted):
+        images = self.screenshots(summary, trusted)
+        pack = reviewer_pack(
+            brief=attempt.spec.brief,
+            files=state.files,
+            checks=state.checks,
+            findings=state.findings,
+            screenshots=images,
+            round_no=round_no,
+        )
+        note, status = ask_reviewer(attempt, pack, images, state.reviewer_prompts)
+        attempt.emit(
+            "review_note",
+            {
+                "round": round_no,
+                "status": status,
+                "note": note,
+                "screenshots": {"given": len(images), "trusted": trusted},
+                "pack_tokens": tokens(pack),
+            },
+        )
+        return note, status
+
 
 class BuilderOnlyLoop:
     """Apply one builder turn through the same confined tools and checker."""
@@ -524,43 +560,6 @@ class BuilderOnlyLoop:
             entries,
             header=f"PLAYGROUND BUILDER PACK v1 round {round_no} step {step}",
         )
-
-    @staticmethod
-    def screenshots(summary, trusted):
-        if not trusted:
-            return ()
-        root = Path(summary["private_round"]).parent if summary.get("private_round") else None
-        pictures = []
-        for item in summary.get("screenshots", [])[:SCREENSHOTS]:
-            path = item.get("path")
-            if root is not None and path:
-                path = str(root / path)
-            pictures.append(dict(item, path=path))
-        return tuple(pictures)
-
-    def review(self, attempt, state, round_no, summary, trusted):
-        images = self.screenshots(summary, trusted)
-        pack = reviewer_pack(
-            brief=attempt.spec.brief,
-            files=state.files,
-            checks=state.checks,
-            findings=state.findings,
-            screenshots=images,
-            round_no=round_no,
-        )
-        note, status = ask_reviewer(attempt, pack, images, state.reviewer_prompts)
-        attempt.emit(
-            "review_note",
-            {
-                "round": round_no,
-                "status": status,
-                "note": note,
-                "screenshots": {"given": len(images), "trusted": trusted},
-                "pack_tokens": tokens(pack),
-            },
-        )
-        return note, status
-
 
 def ask_reviewer(attempt, pack, images, seen):
     """One reviewer request. Problems drop the note; they cannot end the attempt."""

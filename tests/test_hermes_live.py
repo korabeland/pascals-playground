@@ -54,9 +54,9 @@ class HermesFake:
                 if self.path == "/p/playground/v1/capabilities":
                     return self.respond(CAPABILITIES)
                 if self.path == "/p/playground/v1/toolsets":
-                    return self.respond(owner.toolsets)
+                    return self.respond({"data": owner.toolsets})
                 if self.path == "/p/playground/v1/skills":
-                    return self.respond([{"name": "playground-safety"}])
+                    return self.respond({"data": [{"name": "playground-safety"}]})
                 if self.path == "/p/playground/v1/runs/run_1":
                     state = owner.status
                     return self.respond(
@@ -222,6 +222,8 @@ def test_hermes_live__policy_requires_exact_admitted_night_attempt(tenant_rig, h
     class LiveTenant:
         def admits_live(self, spec):
             return spec.binding() == admitted.binding()
+
+        peak_gib = 30
 
         def memory(self):
             return tenant.memory()

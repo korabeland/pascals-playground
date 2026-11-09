@@ -323,7 +323,8 @@ class HermesGateway:
             or any(features.get(name) is not True for name in ("run_submission", "run_status", "run_stop"))
         ):
             raise RuntimeError("Hermes v0.23 run API capabilities are unavailable")
-        toolsets = self._exchange("GET", "/v1/toolsets")
+        toolset_response = self._exchange("GET", "/v1/toolsets")
+        toolsets = toolset_response.get("data") if isinstance(toolset_response, dict) else None
         if not isinstance(toolsets, list) or any(
             not isinstance(item, dict)
             or type(item.get("enabled")) is not bool
@@ -332,7 +333,8 @@ class HermesGateway:
             for item in toolsets
         ):
             raise RuntimeError("Hermes Playground profile exposes an enabled toolset")
-        skills = self._exchange("GET", "/v1/skills")
+        skill_response = self._exchange("GET", "/v1/skills")
+        skills = skill_response.get("data") if isinstance(skill_response, dict) else None
         if (
             not isinstance(skills, list)
             or len(skills) != 1

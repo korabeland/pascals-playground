@@ -218,7 +218,7 @@ class Attempt:
         spec, services = self.spec, self.services
         outcome, reason = "failed", "worker_crash"
         try:
-            policy(services, spec)
+            transport_policy = policy(services, spec)
             if hasattr(services.checker, "bind_emit"):
                 services.checker.bind_emit(self.emit)
             if hasattr(services.checker, "bind_guard"):
@@ -251,12 +251,13 @@ class Attempt:
                 spec,
                 services.clock.now(),
                 checker_version=getattr(services.checker, "version", None),
+                transport_mode=transport_policy["mode"],
             )
             self.review_mode = review_mode
             self.emit(
                 "network_policy",
                 {
-                    **policy(services, spec),
+                    **transport_policy,
                     "build": "file operations only; adapter policy evidence in tool_started; fakes do no host I/O",
                     "research": "not provided in P1",
                 },
@@ -300,12 +301,14 @@ class Attempt:
                     outcome, reason = stop.outcome, stop.reason
             self.lease.reason = self.lease.reason or reason
             if services.activity_monitor is not None:
+                signal_at = self.lease.signal_at
+                signal_time_known = self.lease.reason != "captain_activity" or signal_at is not None
                 self.emit(
                     "cleanup_started",
                     {
-                        "at": self.lease.signal_at
-                        if self.lease.signal_at is not None
-                        else services.clock.monotonic()
+                        "at": signal_at if signal_at is not None else services.clock.monotonic(),
+                        "signal_time_known": signal_time_known,
+                        "source_time_os_monotonic": self.lease.reason == "captain_activity" and signal_at is not None,
                     },
                 )
             if not self.cancel():
@@ -420,7 +423,6 @@ def run_attempt(spec: Spec, actions, services: Services, records: Records):
         # that violates the nonblocking protocol. Business time is injected.
         supervisor_started = time.monotonic()
         deadline = supervisor_started + spec.limits.elapsed_seconds - CLEANUP_SECONDS
-        cancel_started = None
         cancel_os_started = None
         signal_known = True
         try:
@@ -439,7 +441,6 @@ def run_attempt(spec: Spec, actions, services: Services, records: Records):
                     known, closed, at = services.gateway.activity.state()
                     if not known or closed:
                         signal_known = known and at >= 0
-                        cancel_started = at if signal_known else time.monotonic()
                         cancel_os_started = at if signal_known else time.monotonic()
                         if hermes_live:
                             until = time.monotonic() + 0.25
@@ -490,8 +491,10 @@ def run_attempt(spec: Spec, actions, services: Services, records: Records):
                         if hermes_live and data[0] == "reply":
                             control.completed(data[1]["request_id"])
                         if monitored_transport and data[0] == "cleanup_started":
-                            cancel_started = data[1]["at"]
-                            if cancel_os_started is None:
+                            signal_known = signal_known and data[1].get("signal_time_known") is True
+                            if data[1].get("source_time_os_monotonic"):
+                                cancel_os_started = data[1]["at"]
+                            elif cancel_os_started is None:
                                 cancel_os_started = time.monotonic()
                             control.cancel()
                         parent.send("durable")
@@ -513,8 +516,6 @@ def run_attempt(spec: Spec, actions, services: Services, records: Records):
                     services.clock.now(),
                 )
         finally:
-            if cancel_started is None:
-                cancel_started = time.monotonic()
             if cancel_os_started is None:
                 cancel_os_started = time.monotonic()
             local_complete = False

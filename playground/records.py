@@ -234,7 +234,7 @@ class Records:
         with self.connect() as db:
             db.execute("INSERT INTO attempts(id,start) VALUES (?,?)", (spec.attempt_id, encode(record)))
 
-    def reserve(self, spec, now, checker_version=None):
+    def reserve(self, spec, now, checker_version=None, *, transport_mode=None):
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
             if self._has_unreleased_staged_request(db, spec.attempt_id):
@@ -246,7 +246,7 @@ class Records:
             failures = 0
             actual_review_mode = self.review_mode(spec, terminal_records, checker_version)
             if spec.mode == "night":
-                self._reserve_night(db, spec, now, actual_review_mode)
+                self._reserve_night(db, spec, now, actual_review_mode, transport_mode=transport_mode)
             comparison_counts = {}
             full_cohort = cohort_key_for_spec(spec, checker_version, "full", arm="full")
             solo_cohort = cohort_key_for_spec(spec, checker_version, "solo", arm="solo")
@@ -333,7 +333,7 @@ class Records:
                 )
         return actual_review_mode
 
-    def _reserve_night(self, db, spec, now, actual_review_mode=None):
+    def _reserve_night(self, db, spec, now, actual_review_mode=None, *, transport_mode=None):
         """Up to NIGHT_ATTEMPTS sequential attempts per Eastern night (D12).
 
         Attempts never overlap: another attempt whose supervisor still holds
@@ -347,7 +347,7 @@ class Records:
         rows = db.execute(
             "SELECT key,id FROM reservations WHERE key LIKE ?", ("night:" + night + "%",)
         ).fetchall()
-        live_p5 = (spec.admission_reference or "").startswith("nightshift-build-only:")
+        live_p5 = transport_mode == "hermes-night-live"
         if live_p5 and rows:
             raise Stop("night_used", "setup_failure")
         if len(rows) >= NIGHT_ATTEMPTS:

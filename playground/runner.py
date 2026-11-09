@@ -448,7 +448,48 @@ def _bounded_observation(call, timeout=0.1):
     return result[0]
 
 
-def _reviewer_supervisor_refusal(services, spec, activity, memory_sampled_at, swap_history, emit_memory):
+def _reading_fields(reading):
+    keys = ("at", "free_gib", "swap_gib", "own_gib", "tool_gib", "awake_seconds")
+    try:
+        values = tuple(reading[key] for key in keys) if isinstance(reading, dict) else tuple(
+            getattr(reading, key) for key in keys
+        )
+    except (AttributeError, KeyError, TypeError):
+        return None
+    if any(
+        not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0
+        for value in values
+    ):
+        return None
+    return values
+
+
+def _reviewer_swap_growth(reading, swap_history):
+    if isinstance(reading, dict):
+        at, swap_gib, cause = reading["at"], reading["swap_gib"], reading["cause"]
+    else:
+        at, swap_gib, cause = reading.at, reading.swap_gib, reading.cause
+    latest_swap_at = max(at, max((sample_at for sample_at, _, _ in swap_history), default=at))
+    swap_history[:] = [
+        (sample_at, value, sample_cause)
+        for sample_at, value, sample_cause in swap_history
+        if latest_swap_at - sample_at <= SWAP_HISTORY_SECONDS
+    ]
+    causes = [
+        cause if at >= sample_at else sample_cause
+        for sample_at, value, sample_cause in swap_history
+        if abs(at - sample_at) <= SWAP_WINDOW_SECONDS
+        and (swap_gib - value if at >= sample_at else value - swap_gib) >= 0.5
+    ]
+    if not causes:
+        swap_history.append((at, swap_gib, cause))
+        return None
+    return "operational_abort" if all(item == "external" for item in causes) else "failed"
+
+
+def _reviewer_supervisor_refusal(
+    services, spec, activity, memory_sampled_at, swap_history, emit_memory, emit_invalid_memory
+):
     """Keep safety checks live while the owned worker waits in blocking HTTP."""
     mono = services.clock.monotonic()
     now = services.clock.now()
@@ -476,13 +517,30 @@ def _reviewer_supervisor_refusal(services, spec, activity, memory_sampled_at, sw
         return "setup_failure", "priority_unknown", mono, False, memory_sampled_at
     if closed:
         return "operational_abort", "captain_activity", at, at >= 0, memory_sampled_at
+    if (
+        not priority.known
+        or not isinstance(priority.at, (int, float))
+        or not math.isfinite(priority.at)
+    ):
+        return "setup_failure", "priority_unknown", mono, False, memory_sampled_at
     age = mono - priority.at
-    if not priority.known or not 0 <= age <= 5:
+    if not 0 <= age <= 5:
         return "setup_failure", "priority_unknown", mono, False, memory_sampled_at
     countdown = priority.protected_in_seconds
+    if (
+        countdown is not None
+        and (not isinstance(countdown, (int, float)) or not math.isfinite(countdown))
+        and not priority.captain_active
+        and not priority.protected_active
+    ):
+        return "setup_failure", "priority_unknown", mono, False, memory_sampled_at
     if priority.captain_active:
-        at = priority.captain_at if priority.captain_at is not None else mono
-        return "operational_abort", "captain_activity", at, priority.captain_at is not None, memory_sampled_at
+        at = priority.captain_at
+        if at is not None and (
+            not isinstance(at, (int, float)) or not math.isfinite(at) or at > mono
+        ):
+            return "operational_abort", "captain_activity", mono, False, memory_sampled_at
+        return "operational_abort", "captain_activity", at if at is not None else mono, at is not None, memory_sampled_at
     if not priority.lease_valid:
         return "operational_abort", "lease_lost", mono, True, memory_sampled_at
     if priority.eval_35b_active:
@@ -500,15 +558,15 @@ def _reviewer_supervisor_refusal(services, spec, activity, memory_sampled_at, sw
                 return "operational_abort", "captain_activity", at, at >= 0, memory_sampled_at
             return "setup_failure", "invalid_reading", mono, False, memory_sampled_at
         mono = services.clock.monotonic()
+        if _reading_fields(reading) is None:
+            emit_invalid_memory()
+            return "setup_failure", "invalid_reading", mono, False, mono
         emit_memory(reading)
         known, closed, at = activity.state(time.monotonic())
         if not known:
             return "setup_failure", "priority_unknown", mono, False, memory_sampled_at
         if closed:
             return "operational_abort", "captain_activity", at, at >= 0, memory_sampled_at
-        values = (reading.at, reading.free_gib, reading.swap_gib, reading.own_gib, reading.tool_gib)
-        if any(not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0 for value in values):
-            return "setup_failure", "invalid_reading", mono, False, mono
         if not 0 <= mono - reading.at <= 5:
             return "setup_failure", "stale_reading", mono, False, mono
         if reading.own_gib > TOOLS_GIB + MODEL_GROWTH_GIB:
@@ -522,22 +580,9 @@ def _reviewer_supervisor_refusal(services, spec, activity, memory_sampled_at, sw
             return "operational_abort", "mains_lost", mono, True, mono
         if reading.free_gib < RESERVE_GIB:
             return "operational_abort" if reading.cause == "external" else "failed", "memory_headroom", mono, True, mono
-        latest_swap_at = max(reading.at, max((at for at, _, _ in swap_history), default=reading.at))
-        swap_history[:] = [
-            (at, value, cause)
-            for at, value, cause in swap_history
-            if latest_swap_at - at <= SWAP_HISTORY_SECONDS
-        ]
-        swap_causes = [
-            reading.cause if reading.at >= at else cause
-            for at, value, cause in swap_history
-            if abs(reading.at - at) <= SWAP_WINDOW_SECONDS
-            and (reading.swap_gib - value if reading.at >= at else value - reading.swap_gib) >= 0.5
-        ]
-        if swap_causes:
-            outcome = "operational_abort" if all(cause == "external" for cause in swap_causes) else "failed"
+        outcome = _reviewer_swap_growth(reading, swap_history)
+        if outcome is not None:
             return outcome, "swap_growth", mono, True, mono
-        swap_history.append((reading.at, reading.swap_gib, reading.cause))
         memory_sampled_at = mono
     return None, None, None, True, memory_sampled_at
 
@@ -610,6 +655,9 @@ def run_attempt(spec: Spec, actions, services: Services, records: Records):
                         memory_sampled_at,
                         swap_history,
                         lambda reading: records.event(spec.attempt_id, "memory", vars(reading)),
+                        lambda: records.event(
+                            spec.attempt_id, "error", {"type": "InvalidReading"}
+                        ),
                     )
                     outcome, reason, signal_at, signal_known, memory_sampled_at = refusal
                     if reason is not None:
@@ -655,6 +703,14 @@ def run_attempt(spec: Spec, actions, services: Services, records: Records):
                         records.event(spec.attempt_id, "worker", {"pid": process.pid})
                         parent.send("continue")
                     elif kind == "event":
+                        event_kind, event_data = data[:2]
+                        if ollama_reviewer and event_kind == "memory" and _reading_fields(event_data) is None:
+                            records.event(
+                                spec.attempt_id, "error", {"type": "InvalidReading"}
+                            )
+                            parent.send("durable")
+                            result = ("setup_failure", "invalid_reading", services.clock.now())
+                            break
                         try:
                             records.event(spec.attempt_id, *data)
                         except Stop as stop:
@@ -674,9 +730,11 @@ def run_attempt(spec: Spec, actions, services: Services, records: Records):
                             control.register(data[1]["id"])
                         if ollama_reviewer and data[0] == "reply":
                             control.completed_response(data[1]["request_id"], data[1])
+                        swap_refusal = None
                         if ollama_reviewer and data[0] == "memory":
-                            reading = data[1]
-                            swap_history.append((reading["at"], reading["swap_gib"], reading["cause"]))
+                            outcome = _reviewer_swap_growth(data[1], swap_history)
+                            if outcome is not None:
+                                swap_refusal = (outcome, "swap_growth", services.clock.now())
                         if monitored_transport and data[0] == "cleanup_started":
                             signal_known = signal_known and data[1].get("signal_time_known") is True
                             if data[1].get("source_time_os_monotonic"):
@@ -685,6 +743,9 @@ def run_attempt(spec: Spec, actions, services: Services, records: Records):
                                 cancel_os_started = time.monotonic()
                             control.cancel()
                         parent.send("durable")
+                        if swap_refusal is not None:
+                            result = swap_refusal
+                            break
                     elif kind == "terminal":
                         result = data
                         break

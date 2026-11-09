@@ -14,14 +14,14 @@ from pathlib import Path
 
 import pytest
 
-from playground.contracts import Limits, Priority, Review, Spec
+from playground.contracts import Limits, Priority, Reading, Review, Spec
 from playground.fakes import FakeChecker, FakeGateway, FakeTools
 from playground.gates import EASTERN
 from playground.pascal.activity import Activity, Monitor, PriorityHost
 from playground.records import Records
 from playground.review import CALIBRATION_FIXTURES, Calibration
 from playground.reviewer_ollama import OllamaReviewer
-from playground.runner import Services, run_attempt
+from playground.runner import Services, _reviewer_supervisor_refusal, _reviewer_swap_growth, run_attempt
 
 REPO = Path(__file__).resolve().parents[1]
 MODEL = "qwen3.8:27b-dflash2-nvfp4-64k"
@@ -218,6 +218,105 @@ def test_ollama_reviewer__truncated_content_length_is_a_soft_miss(ollama_server)
 
     assert result.problem == "reviewer_connection_lost"
     assert result.transport_complete is False
+
+
+def test_reviewer_supervisor__swap_growth_checks_parent_and_worker_observations():
+    history = [(0.0, 0.0, "self"), (30.0, 0.2, "external")]
+    worker_reading = {
+        "at": 31.0,
+        "free_gib": 20,
+        "swap_gib": 0.71,
+        "own_gib": 8,
+        "tool_gib": 1,
+        "awake_seconds": 7200,
+        "cause": "external",
+    }
+
+    assert _reviewer_swap_growth(worker_reading, history) == "operational_abort"
+
+
+@pytest.mark.parametrize(
+    "priority,expected",
+    [
+        (Priority(time.monotonic(), protected_in_seconds=float("nan")), "priority_unknown"),
+        (
+            Priority(
+                time.monotonic(),
+                captain_active=True,
+                captain_at=time.monotonic() + 60,
+                protected_in_seconds=float("nan"),
+            ),
+            "captain_activity",
+        ),
+    ],
+)
+def test_reviewer_supervisor__invalid_priority_cannot_extend_inference(priority, expected):
+    from dataclasses import replace
+    from types import SimpleNamespace
+
+    now = datetime(2026, 11, 9, 3, 0, tzinfo=EASTERN)
+    clock = SharedClock(now)
+    priority = replace(priority, at=time.monotonic())
+
+    class Host:
+        def priority(self):
+            return priority
+
+        def memory(self):
+            raise AssertionError("memory is not sampled before priority passes")
+
+    reviewer = client("http://127.0.0.1:12345")
+    spec = attempt_spec(now, reviewer)
+    activity = Activity()
+    activity.idle_sample(100)
+    result = _reviewer_supervisor_refusal(
+        SimpleNamespace(clock=clock, host=Host()),
+        spec,
+        activity,
+        time.monotonic(),
+        [],
+        lambda _reading: None,
+        lambda: None,
+    )
+
+    assert result[1] == expected
+    if expected == "captain_activity":
+        assert result[3] is False
+
+
+def test_reviewer_supervisor__invalid_memory_is_recorded_as_error_before_serialization():
+    from types import SimpleNamespace
+
+    from playground.records import encode
+
+    now = datetime(2026, 11, 9, 3, 0, tzinfo=EASTERN)
+    clock = SharedClock(now)
+    activity = Activity()
+    activity.idle_sample(100)
+    errors = []
+    memories = []
+
+    class Host:
+        def priority(self):
+            return Priority(time.monotonic())
+
+        def memory(self):
+            return Reading(time.monotonic(), 20, awake_seconds=float("nan"))
+
+    result = _reviewer_supervisor_refusal(
+        SimpleNamespace(clock=clock, host=Host()),
+        attempt_spec(now, client("http://127.0.0.1:12345")),
+        activity,
+        time.monotonic() - 3,
+        [],
+        memories.append,
+        lambda: errors.append({"type": "InvalidReading"}),
+    )
+
+    assert result[1] == "invalid_reading"
+    assert memories == []
+    assert errors == [{"type": "InvalidReading"}]
+    assert encode(errors[0]) == '{"type": "InvalidReading"}'
 
 
 def test_ollama_reviewer__model_identity_requires_one_exact_inventory_match(ollama_server):

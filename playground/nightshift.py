@@ -4,10 +4,14 @@ from __future__ import annotations
 
 import math
 import json
+import os
+import subprocess
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from importlib import import_module
 from types import SimpleNamespace
+from pathlib import Path
+from time import monotonic as _monotonic
 
 from .contracts import utc_instant
 from .gates import EASTERN, Stop, night_key
@@ -41,6 +45,88 @@ class ScheduleState:
 
 
 OWNERS = frozenset({"hermes", "perian", "launchd", "nightshift"})
+SCHEDULE_FIELDS = frozenset(
+    {"at", "owners", "known", "captain_pending", "captain_active", "dawn_ok", "phase", "jobs"}
+)
+JOB_FIELDS = frozenset({"owner", "name", "active", "starts_in_seconds"})
+
+
+def _unknown_schedule(at):
+    return ScheduleState(at=at, owners=frozenset(), known=False)
+
+
+def _parse_schedule(payload):
+    if not isinstance(payload, dict) or set(payload) != SCHEDULE_FIELDS:
+        raise ValueError("unexpected occupancy fields")
+    at = payload["at"]
+    owners = payload["owners"]
+    if isinstance(at, bool) or not isinstance(at, (int, float)) or not math.isfinite(at):
+        raise ValueError("invalid observation time")
+    if not isinstance(owners, list) or any(not isinstance(owner, str) for owner in owners):
+        raise ValueError("invalid covered owners")
+    if len(owners) != len(set(owners)):
+        raise ValueError("duplicate covered owner")
+    for field in ("known", "captain_pending", "captain_active", "dawn_ok"):
+        if type(payload[field]) is not bool:
+            raise ValueError(f"invalid {field}")
+    if not isinstance(payload["phase"], str):
+        raise ValueError("invalid phase")
+    if not isinstance(payload["jobs"], list):
+        raise ValueError("invalid jobs")
+    jobs = []
+    for entry in payload["jobs"]:
+        if not isinstance(entry, dict) or set(entry) != JOB_FIELDS:
+            raise ValueError("unexpected protected job fields")
+        owner, name, active, countdown = (
+            entry[key] for key in ("owner", "name", "active", "starts_in_seconds")
+        )
+        if not isinstance(owner, str) or not isinstance(name, str) or type(active) is not bool:
+            raise ValueError("invalid protected job")
+        if countdown is not None and (
+            isinstance(countdown, bool)
+            or not isinstance(countdown, (int, float))
+            or not math.isfinite(countdown)
+        ):
+            raise ValueError("invalid protected job countdown")
+        jobs.append(ProtectedJob(owner, name, active, countdown))
+    return ScheduleState(
+        at=float(at),
+        owners=frozenset(owners),
+        known=payload["known"],
+        captain_pending=payload["captain_pending"],
+        captain_active=payload["captain_active"],
+        dawn_ok=payload["dawn_ok"],
+        phase=payload["phase"],
+        jobs=tuple(jobs),
+    )
+
+
+def read_schedule(checkout=None, *, runner=subprocess.run, monotonic=_monotonic):
+    """Read one validated occupancy snapshot from an explicit Nightshift checkout."""
+    now = monotonic()
+    configured = checkout if checkout is not None else os.environ.get("PLAYGROUND_NIGHTSHIFT_CHECKOUT")
+    if not configured:
+        return _unknown_schedule(now)
+    try:
+        root = Path(configured).resolve(strict=True)
+        if not root.is_dir():
+            return _unknown_schedule(now)
+        result = runner(
+            ["python3", "-m", "nightshift.occupancy"],
+            cwd=root,
+            capture_output=True,
+            text=True,
+            timeout=4,
+            check=False,
+        )
+        if result.returncode != 0:
+            return _unknown_schedule(now)
+        state = _parse_schedule(json.loads(result.stdout))
+        if state.owners != OWNERS:
+            return _unknown_schedule(now)
+        return state
+    except Exception:
+        return _unknown_schedule(now)
 
 
 def rung_binding(spec):
@@ -96,7 +182,9 @@ class Tenant:
     this tenant can go live.
     """
 
-    def __init__(self, clock, host, rules, schedule, spec, *, peak_gib):
+    def __init__(self, clock, host, rules, schedule=None, spec=None, *, peak_gib):
+        if spec is None:
+            raise ValueError("Nightshift specification required")
         spec.validate()
         if spec.mode != "night":
             raise ValueError("Nightshift accepts night attempts only")
@@ -113,7 +201,8 @@ class Tenant:
         utc_instant(approval.approved_at)
         if utc_instant(approval.approved_at) > utc_instant(clock.now()):
             raise ValueError("approval is in the future")
-        self.clock, self.host, self.rules, self.schedule = clock, host, rules, schedule
+        self.clock, self.host, self.rules = clock, host, rules
+        self.schedule = schedule if schedule is not None else lambda: read_schedule(monotonic=clock.monotonic)
         self.spec, self.peak_gib = spec, peak_gib
         local = clock.now().astimezone(EASTERN)
         self.night = night_key(local)

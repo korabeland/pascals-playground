@@ -321,6 +321,14 @@ class Records:
                     db.execute("INSERT INTO reservations VALUES (?,?)", (keys[0], spec.attempt_id))
                 except sqlite3.IntegrityError:
                     raise Stop("approval_used", "setup_failure") from None
+            if spec.review is not None:
+                db.execute(
+                    "INSERT INTO events(id,event) VALUES (?,?)",
+                    (
+                        spec.attempt_id,
+                        encode({"kind": "review_mode", "data": {"mode": actual_review_mode}}),
+                    ),
+                )
         return actual_review_mode
 
     def _reserve_night(self, db, spec, now, actual_review_mode=None):

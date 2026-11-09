@@ -228,7 +228,6 @@ def test_comparison_sample__one_attempt_per_arm_per_task_each_night(rig):
         effective_settings=(("seed", "101"),),
     )
     rig.store.start(first, rig.now)
-    rig.store.event(first.attempt_id, "review_mode", {"mode": "solo"})
     rig.store.reserve(first, rig.now)
     rig.store.finish(first.attempt_id, rig.now, "failed", "synthetic_failure")
 
@@ -255,7 +254,6 @@ def test_comparison_sample__requires_distinct_seeds_for_paired_arms(rig):
         effective_settings=(("seed", "71"),),
     )
     rig.store.start(solo, rig.now)
-    rig.store.event(solo.attempt_id, "review_mode", {"mode": "solo"})
     assert rig.store.reserve(solo, rig.now) == "solo"
     rig.store.finish(solo.attempt_id, rig.now, "passed", "synthetic_result")
 
@@ -265,7 +263,6 @@ def test_comparison_sample__requires_distinct_seeds_for_paired_arms(rig):
         effective_settings=(("seed", "71"),),
     )
     rig.store.start(other_solo, rig.now)
-    rig.store.event(other_solo.attempt_id, "review_mode", {"mode": "solo"})
     with pytest.raises(Stop, match="comparison_seed_reused"):
         rig.store.reserve(other_solo, rig.now)
 
@@ -277,13 +274,13 @@ def test_comparison_sample__full_first_seed_reuse_rejected_after_feedback_change
         effective_settings=(("seed", "71"),),
     )
     rig.store.start(full, rig.now)
-    rig.store.event(full.attempt_id, "review_mode", {"mode": "full"})
     monkeypatch.setattr(
         rig.store,
         "review_mode",
         lambda spec, *args: "full" if spec.review.arm == "full" else "solo",
     )
     assert rig.store.reserve(full, rig.now) == "full"
+    assert rig.store.read(full.attempt_id)["review"]["mode"]["mode"] == "full"
     rig.store.finish(full.attempt_id, rig.now, "passed", "synthetic_result")
 
     solo = replace(
@@ -293,7 +290,31 @@ def test_comparison_sample__full_first_seed_reuse_rejected_after_feedback_change
         previous_errors=("changed feedback",),
     )
     rig.store.start(solo, rig.now)
-    rig.store.event(solo.attempt_id, "review_mode", {"mode": "solo"})
+    with pytest.raises(Stop, match="comparison_seed_reused"):
+        rig.store.reserve(solo, rig.now)
+
+
+def test_comparison_sample__reservation_persists_mode_before_recovery(rig, monkeypatch):
+    full = replace(
+        comparison_spec(rig.now, "crashed-full", "full", (("reviewer", "sha"),)),
+        mode="night",
+        effective_settings=(("seed", "91"),),
+    )
+    rig.store.start(full, rig.now)
+    monkeypatch.setattr(rig.store, "review_mode", lambda *args: "full")
+    assert rig.store.reserve(full, rig.now) == "full"
+    recovered_records = rig.store.recover(rig.now)
+    assert [record["identity"]["attempt_id"] for record in recovered_records] == [full.attempt_id]
+    recovered = rig.store.read(full.attempt_id)
+    assert recovered["review"]["mode"]["mode"] == "full"
+
+    solo = replace(
+        comparison_spec(rig.now, "solo-after-crash", "solo", (("reviewer", "sha"),)),
+        mode="night",
+        effective_settings=(("seed", "91"),),
+        previous_errors=("changed feedback",),
+    )
+    rig.store.start(solo, rig.now)
     with pytest.raises(Stop, match="comparison_seed_reused"):
         rig.store.reserve(solo, rig.now)
 
@@ -304,7 +325,6 @@ def test_comparison_sample__requires_recorded_seed(rig):
         mode="night",
     )
     rig.store.start(sample, rig.now)
-    rig.store.event(sample.attempt_id, "review_mode", {"mode": "solo"})
     with pytest.raises(Stop, match="comparison_seed_required"):
         rig.store.reserve(sample, rig.now)
 
@@ -327,7 +347,6 @@ def test_comparison_sample__does_not_inherit_ordinary_retry_requirement(rig):
         effective_settings=(("seed", "81"),),
     )
     rig.store.start(sample, sample_at)
-    rig.store.event(sample.attempt_id, "review_mode", {"mode": "solo"})
     assert rig.store.reserve(sample, sample_at) == "solo"
 
 

@@ -1171,7 +1171,7 @@ def test_night__paired_arms_same_opening_request__refused_before_any_request(rev
         reviewer_models=DFLASH2,
         spec_changes={"effective_settings": (("seed", "1"),)},
     )
-    assert second["outcome"]["kind"] == "night_repeat"
+    assert second["outcome"]["kind"] == "comparison_seed_reused"
     assert second["outcome"]["counts_as_failure"] is False
     assert not events(second, "request")
 

@@ -216,6 +216,38 @@ def test_night_retry__identical_same_night_restart__refused_before_correction(ri
         rig.store.reserve(repeated, rig.now)
 
 
+def test_comparison_sample__one_attempt_per_arm_per_task_each_night(rig):
+    first = replace(
+        spec(rig.now, "sample-first"),
+        review=Review(
+            "solo",
+            builder_requests=60,
+            comparison_reviewer_profile_hash="r",
+            comparison_reviewer_models=(("reviewer", "sha"),),
+        ),
+        effective_settings=(("seed", "101"),),
+    )
+    rig.store.start(first, rig.now)
+    rig.store.event(first.attempt_id, "review_mode", {"mode": "solo"})
+    rig.store.reserve(first, rig.now)
+    rig.store.finish(first.attempt_id, rig.now, "failed", "synthetic_failure")
+
+    same_night = replace(first, attempt_id="sample-same-night", effective_settings=(("seed", "202"),))
+    rig.store.start(same_night, rig.now)
+    with pytest.raises(Stop, match="comparison_attempt_used"):
+        rig.store.reserve(same_night, rig.now)
+
+    next_night_at = rig.now + timedelta(days=1)
+    next_night = replace(
+        same_night,
+        attempt_id="sample-next-night",
+        window_start=next_night_at,
+        window_end=next_night_at + timedelta(hours=3),
+    )
+    rig.store.start(next_night, next_night_at)
+    assert rig.store.reserve(next_night, next_night_at) == "solo"
+
+
 def test_night_slots__three_corrected_attempts__fourth_refused(rig):
     """D12: about three sequential attempts per night; a fourth is refused."""
     base = replace(spec(rig.now), approval=Approval("rung-approval", rig.now, "captain", "rung-binding"))

@@ -114,6 +114,7 @@ def eval_row(record):
         "task_pack": "playground",
         "task": f"rung-{report['rung']}",
         "sampling_params": json.dumps(record["model_and_profile"]["applied"]),
+        "seed": record["model_and_profile"].get("seed", ""),
         "status": report["outcome"]["status"],
         "failure_reason": "" if report["outcome"]["status"] == "passed" else report["outcome"]["kind"],
         "wall_time_s": report["resources"]["elapsed_seconds"],
@@ -137,7 +138,9 @@ def condition(record):
         reviewer = "+".join(f"{tag}@{sha}" for tag, sha in identity) or "none"
         profile = review.get("comparison_reviewer_profile_hash") or review["reviewer_profile_hash"] or "none"
         role = "comparison_reviewer"
-    return f"playground-offline-unscored-export:{mode}:{role}={reviewer}:profile={profile}"
+    arm = review.get("arm", "unrecorded")
+    seed = record["model_and_profile"].get("seed", "none")
+    return f"playground-offline-unscored-export:{mode}:{role}={reviewer}:profile={profile}:arm={arm}:seed={seed}"
 
 
 def export_evals(records, attempt_id):

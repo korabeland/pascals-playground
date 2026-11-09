@@ -48,6 +48,28 @@ def builder_request_key(spec):
     return digest([spec.models, spec.effective_settings, spec.brief, spec.previous_errors])
 
 
+def comparison_arm_identity(review):
+    if review is None or review.arm not in ("full", "solo"):
+        return None
+    if review.arm == "solo":
+        models = review.comparison_reviewer_models
+        profile = review.comparison_reviewer_profile_hash
+    else:
+        models = review.reviewer_models
+        profile = review.reviewer_profile_hash
+    return review.arm, tuple(tuple(model) for model in models), profile
+
+
+def recorded_seed(settings):
+    return next((value for name, value in settings if name == "seed"), None)
+
+
+def _record_is_comparison_sample(record):
+    review = record.get("review") or {}
+    arm = review.get("arm")
+    return arm == "solo" or (arm == "full" and review.get("mode", {}).get("mode") == "full")
+
+
 def review_start(spec):
     review = spec.review
     return {
@@ -167,6 +189,7 @@ class Records:
                 "configuration_hash": spec.profile_hash,
                 "models": spec.models,
                 "applied": spec.effective_settings,
+                "seed": recorded_seed(spec.effective_settings),
                 "unsupported": spec.unsupported_settings,
                 "limits": asdict(spec.limits),
             },
@@ -214,14 +237,14 @@ class Records:
             db.execute("BEGIN IMMEDIATE")
             if self._has_unreleased_staged_request(db, spec.attempt_id):
                 raise Stop("upstream_release_unproven", "setup_failure")
-            if spec.mode == "night":
-                self._reserve_night(db, spec, now)
             terminal_records = [
                 json.loads(value)
                 for (value,) in db.execute("SELECT terminal FROM attempts WHERE terminal IS NOT NULL")
             ]
             failures = 0
             actual_review_mode = self.review_mode(spec, terminal_records, checker_version)
+            if spec.mode == "night":
+                self._reserve_night(db, spec, now, actual_review_mode)
             comparison_counts = {}
             full_cohort = cohort_key_for_spec(spec, checker_version, "full", arm="full")
             solo_cohort = cohort_key_for_spec(spec, checker_version, "solo", arm="solo")
@@ -278,6 +301,7 @@ class Records:
                     spec.mode == "night"
                     and record["identity"]["rung"] == spec.rung
                     and record["outcome"]["status"] == "failed"
+                    and not _record_is_comparison_sample(record)
                 ):
                     failed_retries.append(record)
             if failed_retries:
@@ -298,7 +322,7 @@ class Records:
                     raise Stop("approval_used", "setup_failure") from None
         return actual_review_mode
 
-    def _reserve_night(self, db, spec, now):
+    def _reserve_night(self, db, spec, now, actual_review_mode=None):
         """Up to NIGHT_ATTEMPTS sequential attempts per Eastern night (D12).
 
         Attempts never overlap: another attempt whose supervisor still holds
@@ -325,10 +349,30 @@ class Records:
         if any(self._supervised(attempt_id) for attempt_id in others):
             raise Stop("attempt_active", "setup_failure")
         repeat, opening = inputs_key(spec), builder_request_key(spec)
+        is_comparison_sample = spec.review is not None and (
+            spec.review.arm == "solo" or (spec.review.arm == "full" and actual_review_mode == "full")
+        )
+        arm_identity = comparison_arm_identity(spec.review) if is_comparison_sample else None
+        task = task_identity(spec.brief, spec.parent_bundle_hash)
         for (value,) in db.execute(
             "SELECT start FROM attempts WHERE id IN (%s)" % ",".join("?" * len(used)), tuple(used)
         ):
-            earlier = json.loads(value)["brief_and_inputs"]
+            earlier_record = json.loads(value)
+            earlier = earlier_record["brief_and_inputs"]
+            earlier_review = earlier_record.get("review") or {}
+            earlier_arm_identity = (
+                earlier_review.get("arm"),
+                tuple(tuple(model) for model in (
+                    earlier_review.get("comparison_reviewer_models") or ()
+                    if earlier_review.get("arm") == "solo"
+                    else earlier_review.get("reviewer_models") or ()
+                )),
+                earlier_review.get("comparison_reviewer_profile_hash")
+                if earlier_review.get("arm") == "solo"
+                else earlier_review.get("reviewer_profile_hash"),
+            ) if earlier_review.get("arm") in ("full", "solo") else None
+            if arm_identity is not None and earlier_arm_identity == arm_identity and earlier.get("task_identity") == task:
+                raise Stop("comparison_attempt_used", "setup_failure")
             if earlier.get("inputs_key") == repeat or (
                 opening is not None and earlier.get("builder_request_key") == opening
             ):

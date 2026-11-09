@@ -270,6 +270,34 @@ def test_comparison_sample__requires_distinct_seeds_for_paired_arms(rig):
         rig.store.reserve(other_solo, rig.now)
 
 
+def test_comparison_sample__full_first_seed_reuse_rejected_after_feedback_change(rig, monkeypatch):
+    full = replace(
+        comparison_spec(rig.now, "full-first", "full", (("reviewer", "sha"),)),
+        mode="night",
+        effective_settings=(("seed", "71"),),
+    )
+    rig.store.start(full, rig.now)
+    rig.store.event(full.attempt_id, "review_mode", {"mode": "full"})
+    monkeypatch.setattr(
+        rig.store,
+        "review_mode",
+        lambda spec, *args: "full" if spec.review.arm == "full" else "solo",
+    )
+    assert rig.store.reserve(full, rig.now) == "full"
+    rig.store.finish(full.attempt_id, rig.now, "passed", "synthetic_result")
+
+    solo = replace(
+        comparison_spec(rig.now, "solo-after-full", "solo", (("reviewer", "sha"),)),
+        mode="night",
+        effective_settings=(("seed", "71"),),
+        previous_errors=("changed feedback",),
+    )
+    rig.store.start(solo, rig.now)
+    rig.store.event(solo.attempt_id, "review_mode", {"mode": "solo"})
+    with pytest.raises(Stop, match="comparison_seed_reused"):
+        rig.store.reserve(solo, rig.now)
+
+
 def test_comparison_sample__requires_recorded_seed(rig):
     sample = replace(
         comparison_spec(rig.now, "seed-missing", "solo", (("reviewer", "sha"),)),

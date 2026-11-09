@@ -358,10 +358,16 @@ class Records:
         seed = recorded_seed(spec.effective_settings)
         if is_comparison_sample and (seed is None or seed == ""):
             raise Stop("comparison_seed_required", "setup_failure")
-        for (value,) in db.execute(
-            "SELECT start FROM attempts WHERE id IN (%s)" % ",".join("?" * len(used)), tuple(used)
-        ):
-            earlier_record = json.loads(value)
+        for attempt_id in used:
+            start, terminal = db.execute(
+                "SELECT start,terminal FROM attempts WHERE id=?", (attempt_id,)
+            ).fetchone()
+            earlier_record = json.loads(terminal or start)
+            if terminal is None and earlier_record.get("review"):
+                for (value,) in db.execute("SELECT event FROM events WHERE id=? ORDER BY seq", (attempt_id,)):
+                    event = json.loads(value)
+                    if event["kind"] == "review_mode":
+                        earlier_record["review"]["mode"] = event["data"]
             earlier = earlier_record["brief_and_inputs"]
             earlier_review = earlier_record.get("review") or {}
             earlier_is_comparison = earlier_review.get("arm") == "solo" or (

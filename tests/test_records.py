@@ -216,6 +216,140 @@ def test_night_retry__identical_same_night_restart__refused_before_correction(ri
         rig.store.reserve(repeated, rig.now)
 
 
+def test_comparison_sample__one_attempt_per_arm_per_task_each_night(rig):
+    first = replace(
+        spec(rig.now, "sample-first"),
+        review=Review(
+            "solo",
+            builder_requests=60,
+            comparison_reviewer_profile_hash="r",
+            comparison_reviewer_models=(("reviewer", "sha"),),
+        ),
+        effective_settings=(("seed", "101"),),
+    )
+    rig.store.start(first, rig.now)
+    rig.store.reserve(first, rig.now)
+    rig.store.finish(first.attempt_id, rig.now, "failed", "synthetic_failure")
+
+    same_night = replace(first, attempt_id="sample-same-night", effective_settings=(("seed", "202"),))
+    rig.store.start(same_night, rig.now)
+    with pytest.raises(Stop, match="comparison_attempt_used"):
+        rig.store.reserve(same_night, rig.now)
+
+    next_night_at = rig.now + timedelta(days=1)
+    next_night = replace(
+        same_night,
+        attempt_id="sample-next-night",
+        window_start=next_night_at,
+        window_end=next_night_at + timedelta(hours=3),
+    )
+    rig.store.start(next_night, next_night_at)
+    assert rig.store.reserve(next_night, next_night_at) == "solo"
+
+
+def test_comparison_sample__requires_distinct_seeds_for_paired_arms(rig):
+    solo = replace(
+        comparison_spec(rig.now, "seed-solo", "solo", (("reviewer", "sha"),)),
+        mode="night",
+        effective_settings=(("seed", "71"),),
+    )
+    rig.store.start(solo, rig.now)
+    assert rig.store.reserve(solo, rig.now) == "solo"
+    rig.store.finish(solo.attempt_id, rig.now, "passed", "synthetic_result")
+
+    other_solo = replace(
+        comparison_spec(rig.now, "seed-other-solo", "solo", (("other-reviewer", "sha"),)),
+        mode="night",
+        effective_settings=(("seed", "71"),),
+    )
+    rig.store.start(other_solo, rig.now)
+    with pytest.raises(Stop, match="comparison_seed_reused"):
+        rig.store.reserve(other_solo, rig.now)
+
+
+def test_comparison_sample__full_first_seed_reuse_rejected_after_feedback_change(rig, monkeypatch):
+    full = replace(
+        comparison_spec(rig.now, "full-first", "full", (("reviewer", "sha"),)),
+        mode="night",
+        effective_settings=(("seed", "71"),),
+    )
+    rig.store.start(full, rig.now)
+    monkeypatch.setattr(
+        rig.store,
+        "review_mode",
+        lambda spec, *args: "full" if spec.review.arm == "full" else "solo",
+    )
+    assert rig.store.reserve(full, rig.now) == "full"
+    assert rig.store.read(full.attempt_id)["review"]["mode"]["mode"] == "full"
+    rig.store.finish(full.attempt_id, rig.now, "passed", "synthetic_result")
+
+    solo = replace(
+        comparison_spec(rig.now, "solo-after-full", "solo", (("reviewer", "sha"),)),
+        mode="night",
+        effective_settings=(("seed", "71"),),
+        previous_errors=("changed feedback",),
+    )
+    rig.store.start(solo, rig.now)
+    with pytest.raises(Stop, match="comparison_seed_reused"):
+        rig.store.reserve(solo, rig.now)
+
+
+def test_comparison_sample__reservation_persists_mode_before_recovery(rig, monkeypatch):
+    full = replace(
+        comparison_spec(rig.now, "crashed-full", "full", (("reviewer", "sha"),)),
+        mode="night",
+        effective_settings=(("seed", "91"),),
+    )
+    rig.store.start(full, rig.now)
+    monkeypatch.setattr(rig.store, "review_mode", lambda *args: "full")
+    assert rig.store.reserve(full, rig.now) == "full"
+    recovered_records = rig.store.recover(rig.now)
+    assert [record["identity"]["attempt_id"] for record in recovered_records] == [full.attempt_id]
+    recovered = rig.store.read(full.attempt_id)
+    assert recovered["review"]["mode"]["mode"] == "full"
+
+    solo = replace(
+        comparison_spec(rig.now, "solo-after-crash", "solo", (("reviewer", "sha"),)),
+        mode="night",
+        effective_settings=(("seed", "91"),),
+        previous_errors=("changed feedback",),
+    )
+    rig.store.start(solo, rig.now)
+    with pytest.raises(Stop, match="comparison_seed_reused"):
+        rig.store.reserve(solo, rig.now)
+
+
+def test_comparison_sample__requires_recorded_seed(rig):
+    sample = replace(
+        comparison_spec(rig.now, "seed-missing", "solo", (("reviewer", "sha"),)),
+        mode="night",
+    )
+    rig.store.start(sample, rig.now)
+    with pytest.raises(Stop, match="comparison_seed_required"):
+        rig.store.reserve(sample, rig.now)
+
+
+def test_comparison_sample__does_not_inherit_ordinary_retry_requirement(rig):
+    previous = replace(
+        spec(rig.now, "ordinary-failure"),
+        mode="day",
+        approval=Approval("ordinary-approval", rig.now, "captain", "binding"),
+    )
+    rig.store.start(previous, rig.now)
+    rig.store.finish(previous.attempt_id, rig.now, "failed", "synthetic_failure")
+
+    sample_at = rig.now + timedelta(days=1)
+    sample = replace(
+        comparison_spec(sample_at, "fresh-sample", "solo", (("reviewer", "sha"),)),
+        mode="night",
+        window_start=sample_at,
+        window_end=sample_at + timedelta(hours=3),
+        effective_settings=(("seed", "81"),),
+    )
+    rig.store.start(sample, sample_at)
+    assert rig.store.reserve(sample, sample_at) == "solo"
+
+
 def test_night_slots__three_corrected_attempts__fourth_refused(rig):
     """D12: about three sequential attempts per night; a fourth is refused."""
     base = replace(spec(rig.now), approval=Approval("rung-approval", rig.now, "captain", "rung-binding"))

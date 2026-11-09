@@ -1158,24 +1158,26 @@ def test_night__three_arms_one_night__fourth_refused(review_rig):
 
 
 def test_night__paired_arms_same_opening_request__refused_before_any_request(review_rig):
-    """Catches: a paired arm failing mid-attempt on R19, spending a rung failure."""
-    first = review_rig(mode="night", attempt_id="pair-35b")
+    """Catches repeated builder requests before any request."""
+    first = review_rig(
+        mode="night",
+        attempt_id="pair-35b",
+        spec_changes={"effective_settings": (("seed", "1"),)},
+    )
     assert first["outcome"]["kind"] == "code_checks_passed"
-    second = review_rig(mode="night", attempt_id="pair-dflash2", reviewer_models=DFLASH2)
-    assert second["outcome"]["kind"] == "night_repeat"
+    second = review_rig(
+        mode="night",
+        attempt_id="pair-dflash2",
+        reviewer_models=DFLASH2,
+        spec_changes={"effective_settings": (("seed", "1"),)},
+    )
+    assert second["outcome"]["kind"] == "comparison_seed_reused"
     assert second["outcome"]["counts_as_failure"] is False
     assert not events(second, "request")
-    seeded = review_rig(
-        mode="night",
-        attempt_id="pair-dflash2-seeded",
-        reviewer_models=DFLASH2,
-        spec_changes={"effective_settings": (("seed", "2"),)},
-    )
-    assert seeded["outcome"]["kind"] == "code_checks_passed"
 
 
 def test_eval_export__arms_and_reviewers_kept_apart(review_rig):
-    full = review_rig(attempt_id="f")
+    full = review_rig(attempt_id="f", spec_changes={"effective_settings": (("seed", "17"),)})
     other = review_rig(attempt_id="d", reviewer_models=DFLASH2)
     solo = review_rig(arm="solo", attempt_id="s", review_changes={"builder_requests": 1})
     conditions = {eval_row(r)["condition"] for r in (full, other, solo)}
@@ -1183,6 +1185,11 @@ def test_eval_export__arms_and_reviewers_kept_apart(review_rig):
     revised_digest = json.loads(json.dumps(full))
     revised_digest["review"]["reviewer_models"][0][1] = "new-reviewer-digest"
     assert eval_row(full)["condition"] != eval_row(revised_digest)["condition"]
+    assert eval_row(full)["seed"] == "17"
+    assert "arm=full" in eval_row(full)["condition"] and "seed" not in eval_row(full)["condition"]
+    legacy = json.loads(json.dumps(full))
+    legacy["model_and_profile"].pop("seed")
+    assert eval_row(legacy)["seed"] == "17"
     assert "comparison_reviewer=qwen3.6:35b@digest-35b" in eval_row(solo)["condition"]
     assert summary(solo)["review"]["comparison_reviewer_models"] == [list(REVIEWER[0])]
     assert eval_row(full)["harness_version"] == "p4r-review-loop-v1"

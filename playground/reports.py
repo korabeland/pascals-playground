@@ -102,6 +102,10 @@ EVAL_COLUMNS = (
 def eval_row(record):
     report = record.get("report") or summary(record)
     model = record["model_and_profile"]["models"][0]
+    model_and_profile = record["model_and_profile"]
+    seed = model_and_profile.get("seed")
+    if seed is None:
+        seed = dict(model_and_profile["applied"]).get("seed", "")
     return {
         "run_id": report["attempt_id"],
         "timestamp": report["start"]["utc"],
@@ -114,6 +118,7 @@ def eval_row(record):
         "task_pack": "playground",
         "task": f"rung-{report['rung']}",
         "sampling_params": json.dumps(record["model_and_profile"]["applied"]),
+        "seed": seed,
         "status": report["outcome"]["status"],
         "failure_reason": "" if report["outcome"]["status"] == "passed" else report["outcome"]["kind"],
         "wall_time_s": report["resources"]["elapsed_seconds"],
@@ -137,7 +142,8 @@ def condition(record):
         reviewer = "+".join(f"{tag}@{sha}" for tag, sha in identity) or "none"
         profile = review.get("comparison_reviewer_profile_hash") or review["reviewer_profile_hash"] or "none"
         role = "comparison_reviewer"
-    return f"playground-offline-unscored-export:{mode}:{role}={reviewer}:profile={profile}"
+    arm = review.get("arm", "unrecorded")
+    return f"playground-offline-unscored-export:{mode}:{role}={reviewer}:profile={profile}:arm={arm}"
 
 
 def export_evals(records, attempt_id):

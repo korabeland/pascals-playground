@@ -248,8 +248,6 @@ class Attempt:
                 checker_version=getattr(services.checker, "version", None),
             )
             self.review_mode = review_mode
-            if spec.review is not None:
-                self.emit("review_mode", {"mode": review_mode})
             self.emit(
                 "network_policy",
                 {

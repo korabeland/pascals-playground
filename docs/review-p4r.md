@@ -93,9 +93,13 @@ Eval exports keep the arm and reviewer model in the `condition` column.
 
 Nightly scheduling and reservation rules belong to
 [nightshift-p4.md](nightshift-p4.md). Paired arms on the same task open with the
-same builder request, so each arm in one night needs a distinct recorded seed or
-other input. Without one, the reservation refuses the later arm as a setup
-failure before any request.
+same builder request, so each comparison arm uses its own distinct recorded
+seed. The seed is stored with the attempt and exported in the `seed` column. The
+arm is included in the eval condition. Each comparison arm gets one
+attempt per task per night. A second attempt for that arm and task is refused
+before any request, even when it changes the seed or adds error feedback.
+Different reviewer identities are separate arms. Comparison attempts are never
+retried. The next night is a new sample attempt.
 
 ## Calibration
 
@@ -147,5 +151,6 @@ night run has been performed. Those belong to later approved phases.
 Comparison attempts at a rung do not count toward the three-failure pause until
 each reviewer model's full arm and its matching solo arm have at least ten
 attempts. After that sample is complete, the pause applies to scored failures.
-The night retry rule is unchanged: a failed night attempt needs new
-previous-error feedback before retry.
+Each comparison arm gets one attempt per task per night, with no retry inside
+that sample. Outside the comparison sample, a failed night attempt still needs
+new previous-error feedback before retry.

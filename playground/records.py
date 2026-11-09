@@ -48,6 +48,28 @@ def builder_request_key(spec):
     return digest([spec.models, spec.effective_settings, spec.brief, spec.previous_errors])
 
 
+def comparison_arm_identity(review):
+    if review is None or review.arm not in ("full", "solo"):
+        return None
+    if review.arm == "solo":
+        models = review.comparison_reviewer_models
+        profile = review.comparison_reviewer_profile_hash
+    else:
+        models = review.reviewer_models
+        profile = review.reviewer_profile_hash
+    return review.arm, tuple(tuple(model) for model in models), profile
+
+
+def recorded_seed(settings):
+    return next((value for name, value in settings if name == "seed"), None)
+
+
+def _record_is_comparison_sample(record):
+    review = record.get("review") or {}
+    arm = review.get("arm")
+    return arm == "solo" or (arm == "full" and review.get("mode", {}).get("mode") == "full")
+
+
 def review_start(spec):
     review = spec.review
     return {
@@ -167,6 +189,7 @@ class Records:
                 "configuration_hash": spec.profile_hash,
                 "models": spec.models,
                 "applied": spec.effective_settings,
+                "seed": recorded_seed(spec.effective_settings),
                 "unsupported": spec.unsupported_settings,
                 "limits": asdict(spec.limits),
             },
@@ -214,14 +237,14 @@ class Records:
             db.execute("BEGIN IMMEDIATE")
             if self._has_unreleased_staged_request(db, spec.attempt_id):
                 raise Stop("upstream_release_unproven", "setup_failure")
-            if spec.mode == "night":
-                self._reserve_night(db, spec, now)
             terminal_records = [
                 json.loads(value)
                 for (value,) in db.execute("SELECT terminal FROM attempts WHERE terminal IS NOT NULL")
             ]
             failures = 0
             actual_review_mode = self.review_mode(spec, terminal_records, checker_version)
+            if spec.mode == "night":
+                self._reserve_night(db, spec, now, actual_review_mode)
             comparison_counts = {}
             full_cohort = cohort_key_for_spec(spec, checker_version, "full", arm="full")
             solo_cohort = cohort_key_for_spec(spec, checker_version, "solo", arm="solo")
@@ -251,6 +274,9 @@ class Records:
                 )
 
             comparison_complete = sample_complete(sample_base, reviewer_identity)
+            is_comparison_sample = spec.review is not None and (
+                spec.review.arm == "solo" or actual_review_mode == "full"
+            )
             failed_retries = []
             for record in terminal_records:
                 if record["outcome"]["kind"] == "upstream_release_unproven" and not self._has_release_receipt(
@@ -276,8 +302,10 @@ class Records:
                     failures += 1
                 if (
                     spec.mode == "night"
+                    and not is_comparison_sample
                     and record["identity"]["rung"] == spec.rung
                     and record["outcome"]["status"] == "failed"
+                    and not _record_is_comparison_sample(record)
                 ):
                     failed_retries.append(record)
             if failed_retries:
@@ -285,9 +313,6 @@ class Records:
                 previous_errors = previous["brief_and_inputs"].get("previous_errors", [])
                 if not spec.previous_errors or list(spec.previous_errors) == previous_errors:
                     raise Stop("retry_correction_required", "setup_failure")
-            is_comparison_sample = spec.review is not None and (
-                spec.review.arm == "solo" or actual_review_mode == "full"
-            )
             if spec.rung > 0 and failures >= 3 and (comparison_complete or not is_comparison_sample):
                 raise Stop("rung_paused", "setup_failure")
             if spec.mode == "day":
@@ -296,9 +321,17 @@ class Records:
                     db.execute("INSERT INTO reservations VALUES (?,?)", (keys[0], spec.attempt_id))
                 except sqlite3.IntegrityError:
                     raise Stop("approval_used", "setup_failure") from None
+            if spec.review is not None:
+                db.execute(
+                    "INSERT INTO events(id,event) VALUES (?,?)",
+                    (
+                        spec.attempt_id,
+                        encode({"kind": "review_mode", "data": {"mode": actual_review_mode}}),
+                    ),
+                )
         return actual_review_mode
 
-    def _reserve_night(self, db, spec, now):
+    def _reserve_night(self, db, spec, now, actual_review_mode=None):
         """Up to NIGHT_ATTEMPTS sequential attempts per Eastern night (D12).
 
         Attempts never overlap: another attempt whose supervisor still holds
@@ -325,10 +358,61 @@ class Records:
         if any(self._supervised(attempt_id) for attempt_id in others):
             raise Stop("attempt_active", "setup_failure")
         repeat, opening = inputs_key(spec), builder_request_key(spec)
-        for (value,) in db.execute(
-            "SELECT start FROM attempts WHERE id IN (%s)" % ",".join("?" * len(used)), tuple(used)
-        ):
-            earlier = json.loads(value)["brief_and_inputs"]
+        is_comparison_sample = spec.review is not None and (
+            spec.review.arm == "solo" or (spec.review.arm == "full" and actual_review_mode == "full")
+        )
+        arm_identity = comparison_arm_identity(spec.review) if is_comparison_sample else None
+        task = task_identity(spec.brief, spec.parent_bundle_hash)
+        seed = recorded_seed(spec.effective_settings)
+        if is_comparison_sample and (seed is None or seed == ""):
+            raise Stop("comparison_seed_required", "setup_failure")
+        for attempt_id in used:
+            start, terminal = db.execute(
+                "SELECT start,terminal FROM attempts WHERE id=?", (attempt_id,)
+            ).fetchone()
+            earlier_record = json.loads(terminal or start)
+            if terminal is None and earlier_record.get("review"):
+                for (value,) in db.execute("SELECT event FROM events WHERE id=? ORDER BY seq", (attempt_id,)):
+                    event = json.loads(value)
+                    if event["kind"] == "review_mode":
+                        earlier_record["review"]["mode"] = event["data"]
+            earlier = earlier_record["brief_and_inputs"]
+            earlier_review = earlier_record.get("review") or {}
+            earlier_is_comparison = earlier_review.get("arm") == "solo" or (
+                earlier_review.get("arm") == "full" and earlier_review.get("mode", {}).get("mode") == "full"
+            )
+            earlier_arm_identity = (
+                (
+                    earlier_review.get("arm"),
+                    tuple(
+                        tuple(model)
+                        for model in (
+                            earlier_review.get("comparison_reviewer_models") or ()
+                            if earlier_review.get("arm") == "solo"
+                            else earlier_review.get("reviewer_models") or ()
+                        )
+                    ),
+                    earlier_review.get("comparison_reviewer_profile_hash")
+                    if earlier_review.get("arm") == "solo"
+                    else earlier_review.get("reviewer_profile_hash"),
+                )
+                if earlier_review.get("arm") in ("full", "solo")
+                else None
+            )
+            if (
+                arm_identity is not None
+                and earlier_arm_identity == arm_identity
+                and earlier.get("task_identity") == task
+            ):
+                raise Stop("comparison_attempt_used", "setup_failure")
+            earlier_seed = recorded_seed(earlier_record["model_and_profile"].get("applied", ()))
+            if (
+                arm_identity is not None
+                and earlier_is_comparison
+                and earlier.get("task_identity") == task
+                and earlier_seed == seed
+            ):
+                raise Stop("comparison_seed_reused", "setup_failure")
             if earlier.get("inputs_key") == repeat or (
                 opening is not None and earlier.get("builder_request_key") == opening
             ):

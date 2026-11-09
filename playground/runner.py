@@ -12,7 +12,8 @@ from dataclasses import dataclass
 from .contracts import Checker, Clock, Gateway, Host, Request, Reviewer, Spec, Tool, Tools
 from .gates import CLEANUP_SECONDS, Guard, Lease, SAMPLE_SECONDS, Stop
 from .records import Records
-from .transport import OwnedControl, policy
+from .pascal.gateway import HermesGateway
+from .transport import HermesControl, OwnedControl, policy
 
 
 @dataclass
@@ -142,6 +143,10 @@ class Attempt:
             if role == "reviewer"
             else (lambda: service.begin(request_id, action.prompt, cap, deadline))
         )
+        if isinstance(service, HermesGateway):
+            service.run_id_callback = lambda rid, run_id: self.emit(
+                "gateway_run", {"request_id": rid, "run_id": run_id}
+            )
         self.lease.admit(begin, lambda: service.cancel(request_id))
 
         def poll():
@@ -213,7 +218,7 @@ class Attempt:
         spec, services = self.spec, self.services
         outcome, reason = "failed", "worker_crash"
         try:
-            policy(services)
+            policy(services, spec)
             if hasattr(services.checker, "bind_emit"):
                 services.checker.bind_emit(self.emit)
             if hasattr(services.checker, "bind_guard"):
@@ -251,7 +256,7 @@ class Attempt:
             self.emit(
                 "network_policy",
                 {
-                    **policy(services),
+                    **policy(services, spec),
                     "build": "file operations only; adapter policy evidence in tool_started; fakes do no host I/O",
                     "research": "not provided in P1",
                 },
@@ -379,11 +384,13 @@ def run_attempt(spec: Spec, actions, services: Services, records: Records):
     with records.claim(spec.attempt_id) as lock:
         records.start(spec, services.clock.now())
         try:
-            transport_policy = policy(services)
+            transport_policy = policy(services, spec)
         except Stop as stop:
             return records.finish(spec.attempt_id, services.clock.now(), stop.outcome, stop.reason)
         records.event(spec.attempt_id, "network_policy", transport_policy)
         staged = transport_policy["mode"] == "staged-pascal-mock-only"
+        hermes_live = transport_policy["mode"] == "hermes-night-live"
+        monitored_transport = staged or hermes_live
         control = None
         ctx = multiprocessing.get_context("fork")
         parent, child = ctx.Pipe()
@@ -408,22 +415,42 @@ def run_attempt(spec: Spec, actions, services: Services, records: Records):
         supervisor_started = time.monotonic()
         deadline = supervisor_started + spec.limits.elapsed_seconds - CLEANUP_SECONDS
         cancel_started = None
+        cancel_os_started = None
         signal_known = True
         try:
             if staged:
                 # Construct before fork, start the monitor only after fork.
                 # No monitor thread or network client lock is inherited live.
                 control = OwnedControl(services.gateway)
+            elif hermes_live:
+                control = HermesControl(services.gateway)
             process.start()
             child.close()
-            if staged:
+            if monitored_transport:
                 services.activity_monitor.start()
             while time.monotonic() < deadline:
-                if staged:
+                if monitored_transport:
                     known, closed, at = services.gateway.activity.state()
                     if not known or closed:
                         signal_known = known and at >= 0
                         cancel_started = at if signal_known else time.monotonic()
+                        cancel_os_started = time.monotonic()
+                        if hermes_live:
+                            until = time.monotonic() + 0.25
+                            while time.monotonic() < until and parent.poll(0.025):
+                                kind, data = parent.recv()
+                                if kind != "event":
+                                    continue
+                                records.event(spec.attempt_id, *data)
+                                if data[0] == "request":
+                                    control.register(data[1]["id"])
+                                elif data[0] == "gateway_run":
+                                    control.register_run(data[1]["request_id"], data[1]["run_id"])
+                                elif data[0] == "reply":
+                                    control.completed(data[1]["request_id"])
+                                parent.send("durable")
+                                if data[0] == "gateway_run":
+                                    break
                         control.cancel()
                         result = (
                             "operational_abort" if known else "setup_failure",
@@ -450,8 +477,15 @@ def run_attempt(spec: Spec, actions, services: Services, records: Records):
                             browser_receipts.append(data[1]["ownership_path"])
                         if staged and data[0] == "request":
                             control.register(data[1]["id"])
-                        if staged and data[0] == "cleanup_started":
+                        if hermes_live and data[0] == "request":
+                            control.register(data[1]["id"])
+                        if hermes_live and data[0] == "gateway_run":
+                            control.register_run(data[1]["request_id"], data[1]["run_id"])
+                        if hermes_live and data[0] == "reply":
+                            control.completed(data[1]["request_id"])
+                        if monitored_transport and data[0] == "cleanup_started":
                             cancel_started = data[1]["at"]
+                            cancel_os_started = time.monotonic()
                             control.cancel()
                         parent.send("durable")
                     elif kind == "terminal":
@@ -474,6 +508,8 @@ def run_attempt(spec: Spec, actions, services: Services, records: Records):
         finally:
             if cancel_started is None:
                 cancel_started = time.monotonic()
+            if cancel_os_started is None:
+                cancel_os_started = time.monotonic()
             local_complete = False
             try:
                 if process.pid is not None:
@@ -491,12 +527,12 @@ def run_attempt(spec: Spec, actions, services: Services, records: Records):
                 child.close()
                 if result is None:
                     result = ("failed", "supervisor_interrupted", services.clock.now())
-                if staged:
+                if monitored_transport:
                     try:
                         if control is not None:
                             cleanup = control.finish(
                                 local_complete=local_complete,
-                                started=cancel_started if cancel_started is not None else time.monotonic(),
+                                started=cancel_os_started,
                                 signal_known=signal_known,
                             )
                             records.event(spec.attempt_id, "transport_cleanup", cleanup)

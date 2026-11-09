@@ -10,10 +10,10 @@ import time
 from .fakes import FakeGateway
 from .gates import Stop
 from .pascal.activity import PriorityHost
-from .pascal.gateway import Gateway, Pending
+from .pascal.gateway import Gateway, HermesGateway, Pending
 
 
-def policy(services):
+def policy(services, spec=None):
     gateway = services.gateway
     reviewer = getattr(services, "reviewer", None)
     if reviewer is not None and not (
@@ -43,6 +43,28 @@ def policy(services):
             "inference": f"HTTP mock protocol on 127.0.0.1:{gateway.port}; no redirects or live models",
             "cancellation": "local worker completion AND owned upstream-release acknowledgement",
             "daytime_inference": "disabled; synthetic mocks only",
+        }
+    if (
+        type(gateway) is HermesGateway
+        and spec is not None
+        and spec.mode == "night"
+        and spec.rung == 0
+        and spec.review is None
+        and services.reviewer is None
+        and spec.limits.elapsed_seconds <= 7200
+        and spec.profile_hash == gateway.profile.hash
+        and spec.models == gateway.models
+        and type(services.host) is PriorityHost
+        and services.host.activity is gateway.activity
+        and services.activity_monitor is not None
+        and services.activity_monitor.activity is gateway.activity
+        and getattr(services.host.host, "admits_live", lambda _: False)(spec)
+    ):
+        return {
+            "mode": "hermes-night-live",
+            "inference": "Hermes v0.23 authenticated local Runs API; frozen Playground profile",
+            "cancellation": "owned Hermes run reaches a terminal state and local worker exits",
+            "daytime_inference": "disabled",
         }
     raise Stop("p1_live_gateway_forbidden", "setup_failure")
 
@@ -79,6 +101,56 @@ class OwnedControl:
         elapsed = time.monotonic() - started
         return {
             "request_ids": list(self.gateway.pending),
+            "local_complete": local_complete,
+            "upstream_released": upstream,
+            "seconds": elapsed,
+            "signal_time_known": signal_known,
+            "target_met": local_complete and upstream and signal_known and elapsed <= 2,
+        }
+
+
+class HermesControl:
+    """Parent-owned stop controls for run IDs reported by the worker."""
+
+    def __init__(self, gateway):
+        self.gateway = gateway
+        self.runs = {}
+        self.pending = set()
+        self.active = set()
+
+    def register(self, request_id):
+        self.pending.add(request_id)
+
+    def register_run(self, request_id, run_id):
+        if request_id not in self.pending or not isinstance(run_id, str) or not run_id:
+            raise RuntimeError("unowned Hermes run registration")
+        self.runs[request_id] = run_id
+        self.active.add(request_id)
+
+    def completed(self, request_id):
+        self.active.discard(request_id)
+
+    def cancel(self):
+        for request_id in tuple(self.active):
+            run_id = self.runs.get(request_id)
+            if run_id is None:
+                continue
+            self.gateway.stop_run(run_id)
+
+    def finish(self, *, local_complete, started, signal_known=True):
+        self.cancel()
+        until = started + 2
+        while time.monotonic() < until:
+            if all(self.gateway.run_terminal(self.runs[request_id]) for request_id in self.active):
+                break
+            time.sleep(0.025)
+        upstream = bool(self.pending <= set(self.runs)) and all(
+            self.gateway.run_terminal(self.runs[request_id]) for request_id in self.active
+        )
+        elapsed = time.monotonic() - started
+        return {
+            "request_ids": sorted(self.pending),
+            "run_ids": list(self.runs.values()),
             "local_complete": local_complete,
             "upstream_released": upstream,
             "seconds": elapsed,

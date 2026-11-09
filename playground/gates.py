@@ -150,7 +150,9 @@ class Guard:
             if admission:
                 outcome = "setup_failure"
             # An attempt's measured breach wins over simultaneous external pressure.
-            if m.own_gib > TOOLS_GIB + MODEL_GROWTH_GIB:
+            tenant = getattr(self.host, "host", self.host)
+            own_limit = getattr(tenant, "peak_gib", TOOLS_GIB + MODEL_GROWTH_GIB)
+            if m.own_gib > own_limit:
                 raise Stop("own_memory_limit")
             if m.tool_gib > self.spec.limits.tool_gib:
                 raise Stop("tool_memory_limit")

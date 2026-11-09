@@ -42,6 +42,7 @@ class Pending:
     control_started: bool = False
     thread: object = None
     control: object = None
+    run_id: str | None = None
 
 
 class Gateway:
@@ -251,3 +252,238 @@ class Gateway:
         return all(
             p.finished.is_set() and p.released.is_set() for p in self.pending.values()
         )
+
+
+class HermesGateway:
+    """Hermes v0.23 API-server client for explicitly admitted night attempts.
+
+    The API key and loopback URL are supplied by the caller. This adapter never
+    reads a Hermes home, environment file, or credential store.
+    """
+
+    transport = "playground-p5-hermes-v023"
+    TERMINAL = frozenset({"completed", "failed", "cancelled", "interrupted"})
+
+    def __init__(self, profile, activity, endpoint, api_key):
+        parsed = urlsplit(endpoint)
+        if (
+            parsed.scheme != "http"
+            or parsed.hostname != "127.0.0.1"
+            or not parsed.port
+            or parsed.username
+            or parsed.password
+            or parsed.path.rstrip("/") != "/p/playground"
+            or parsed.query
+            or parsed.fragment
+        ):
+            raise ValueError("Hermes API must use the named Playground profile on loopback")
+        if not isinstance(api_key, str) or not api_key.strip() or "\n" in api_key:
+            raise ValueError("explicit Hermes API key required")
+        self.profile, self.activity = profile, activity
+        self.port, self.prefix, self.api_key = parsed.port, "/p/playground", api_key
+        provider = profile.config["model"]["provider"]
+        model = profile.config["model"]["default"]
+        self.models = ((model, digest(f"hermes-v0.23:{profile.hash}:{provider}:{model}")),)
+        self.pending = {}
+        self.lock = threading.RLock()
+        self.run_id_callback = None
+        self.owner = "playground-" + uuid.uuid4().hex
+
+    def _exchange(self, method, path, payload=None, *, timeout=0.25, idempotency_key=None):
+        body = json.dumps(payload).encode() if payload is not None else None
+        headers = {
+            "Authorization": "Bearer " + self.api_key,
+            "Content-Type": "application/json",
+            "Connection": "close",
+        }
+        if idempotency_key:
+            headers["Idempotency-Key"] = idempotency_key
+        connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=timeout)
+        try:
+            connection.request(method, self.prefix + path, body, headers)
+            response = connection.getresponse()
+            data = response.read(MAX_REPLY_BYTES + 1)
+            if response.status not in (200, 202) or len(data) > MAX_REPLY_BYTES:
+                raise RuntimeError(f"Hermes API returned HTTP {response.status}")
+            value = json.loads(data) if data else {}
+            if not isinstance(value, (dict, list)):
+                raise RuntimeError("invalid Hermes API response")
+            return value
+        finally:
+            connection.close()
+
+    def identity(self):
+        self.profile.verify()
+        capabilities = self._exchange("GET", "/v1/capabilities")
+        features = capabilities.get("features", {})
+        if (
+            capabilities.get("platform") != "hermes-agent"
+            or not isinstance(features, dict)
+            or any(features.get(name) is not True for name in ("run_submission", "run_status", "run_stop"))
+        ):
+            raise RuntimeError("Hermes v0.23 run API capabilities are unavailable")
+        toolsets = self._exchange("GET", "/v1/toolsets")
+        if not isinstance(toolsets, list) or any(
+            not isinstance(item, dict)
+            or type(item.get("enabled")) is not bool
+            or not isinstance(item.get("tools"), list)
+            or (item["enabled"] and bool(item["tools"]))
+            for item in toolsets
+        ):
+            raise RuntimeError("Hermes Playground profile exposes an enabled toolset")
+        skills = self._exchange("GET", "/v1/skills")
+        if (
+            not isinstance(skills, list)
+            or len(skills) != 1
+            or not isinstance(skills[0], dict)
+            or skills[0].get("name") != "playground-safety"
+        ):
+            raise RuntimeError("Hermes Playground profile skills differ from the frozen profile")
+        return self.profile.hash, self.models
+
+    def request_payload(self, prompt, cap, request_id):
+        if not isinstance(request_id, str) or not request_id or len(request_id) > 200:
+            raise ValueError("invalid request id")
+        self.profile.verify()
+        if not isinstance(prompt, str) or len(prompt.encode()) > 65536:
+            raise ValueError("request exceeds bounded prompt size")
+        if type(cap) is not int or not 0 < cap <= self.profile.config["model"]["reply_tokens"]:
+            raise ValueError("invalid reply cap")
+        system = (self.profile.root / "SOUL.md").read_text()
+        skill = (self.profile.root / "skills/playground-safety/SKILL.md").read_text()
+        config = self.profile.config["model"]
+        return {
+            "input": prompt,
+            "instructions": system + "\n" + skill,
+            "model": config["default"],
+            "provider": config["provider"],
+            "model_options": {"reasoning": {"enabled": config["thinking"]}, "max_tokens": cap},
+            "session_id": request_id,
+        }
+
+    def begin(self, request_id, prompt, cap, deadline):
+        if not time.monotonic() < deadline <= time.monotonic() + 7200:
+            raise ValueError("invalid Hermes run deadline")
+        payload = self.request_payload(prompt, cap, request_id)
+        idem = "playground-" + digest([self.owner, request_id])
+        with self.lock:
+            if request_id in self.pending:
+                raise ValueError("request id cannot be reused")
+            pending = self.pending[request_id] = Pending()
+
+        def create_run():
+            try:
+                known, closed, _ = self.activity.state()
+                if not known or closed or pending.cancel_requested.is_set():
+                    raise RuntimeError("activity closed before Hermes run dispatch")
+                created = self._exchange("POST", "/v1/runs", payload, timeout=1.0, idempotency_key=idem)
+                run_id = created.get("run_id")
+                if not isinstance(run_id, str) or not run_id:
+                    raise RuntimeError("Hermes run response omitted run_id")
+                pending.run_id = run_id
+                if self.run_id_callback is not None:
+                    self.run_id_callback(request_id, run_id)
+                while time.monotonic() < deadline and not pending.cancel_requested.is_set():
+                    status = self._exchange(
+                        "GET", "/v1/runs/" + quote(run_id, safe=""), timeout=0.25
+                    )
+                    state = status.get("status")
+                    if state in self.TERMINAL:
+                        if state != "completed":
+                            raise RuntimeError("Hermes run did not complete")
+                        runtime = status.get("runtime", {}).get("requested", {})
+                        if runtime.get("provider") != payload["provider"] or runtime.get("model") != payload["model"]:
+                            raise RuntimeError("Hermes served a different model or provider")
+                        output, usage = status.get("output"), status.get("usage", {})
+                        tokens = usage.get("output_tokens") if isinstance(usage, dict) else None
+                        if not isinstance(output, str) or type(tokens) is not int or tokens < 0:
+                            raise RuntimeError("invalid completed Hermes run")
+                        if tokens > cap:
+                            raise RuntimeError("Hermes run exceeded the reply token cap")
+                        pending.reply = Reply(request_id, output, tokens)
+                        pending.released.set()
+                        return
+                    time.sleep(0.1)
+                if not pending.cancel_requested.is_set():
+                    raise TimeoutError("Hermes run deadline expired")
+            except Exception as exc:
+                pending.error = exc
+            finally:
+                pending.finished.set()
+
+        pending.thread = threading.Thread(target=create_run, daemon=True)
+        pending.thread.start()
+
+    def poll(self, request_id):
+        pending = self.pending[request_id]
+        if pending.cancel_requested.is_set() or not pending.finished.is_set():
+            return None
+        if pending.error:
+            raise RuntimeError("Hermes run failed") from pending.error
+        return pending.reply
+
+    def _stop(self, pending):
+        until = time.monotonic() + 1.5
+        try:
+            if pending.run_id:
+                path = "/v1/runs/" + quote(pending.run_id, safe="")
+                try:
+                    status = self._exchange("GET", path, timeout=0.25)
+                except Exception:
+                    status = {}
+                if status.get("status") not in self.TERMINAL:
+                    self._exchange("POST", path + "/stop", {}, timeout=0.25)
+                while time.monotonic() < until:
+                    status = self._exchange("GET", path, timeout=0.25)
+                    if status.get("status") in self.TERMINAL:
+                        pending.released.set()
+                        return
+                    time.sleep(0.05)
+        except Exception:
+            pass
+
+    def cancel(self, request_id):
+        with self.lock:
+            pending = self.pending.get(request_id)
+            if pending is None:
+                return False
+            pending.cancel_requested.set()
+            if not pending.control_started:
+                pending.control_started = True
+                pending.control = threading.Thread(target=self._stop, args=(pending,), daemon=True)
+                pending.control.start()
+            return pending.finished.is_set() and pending.released.is_set()
+
+    def stop_run(self, run_id):
+        path = "/v1/runs/" + quote(run_id, safe="")
+        try:
+            status = self._exchange("GET", path)
+            if status.get("status") not in self.TERMINAL:
+                self._exchange("POST", path + "/stop", {})
+            return True
+        except Exception:
+            return False
+
+    def run_terminal(self, run_id):
+        try:
+            status = self._exchange("GET", "/v1/runs/" + quote(run_id, safe=""))
+            return status.get("status") in self.TERMINAL
+        except Exception:
+            return False
+
+    def close(self):
+        for request_id in tuple(self.pending):
+            self.cancel(request_id)
+        until = time.monotonic() + 2
+        for pending in self.pending.values():
+            for thread in (pending.thread, pending.control):
+                if thread:
+                    thread.join(max(0, until - time.monotonic()))
+        return all(p.finished.is_set() and p.released.is_set() for p in self.pending.values())
+
+
+def digest(value):
+    import hashlib
+
+    encoded = value.encode() if isinstance(value, str) else json.dumps(value, separators=(",", ":")).encode()
+    return hashlib.sha256(encoded).hexdigest()

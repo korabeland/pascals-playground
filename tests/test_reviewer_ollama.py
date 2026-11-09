@@ -16,12 +16,12 @@ import pytest
 
 from playground.contracts import Limits, Priority, Reading, Review, Spec
 from playground.fakes import FakeChecker, FakeGateway, FakeTools
-from playground.gates import EASTERN
+from playground.gates import EASTERN, Guard, Stop
 from playground.pascal.activity import Activity, Monitor, PriorityHost
 from playground.records import Records
 from playground.review import CALIBRATION_FIXTURES, Calibration
 from playground.reviewer_ollama import OllamaReviewer
-from playground.runner import Services, _reviewer_supervisor_refusal, _reviewer_swap_growth, run_attempt
+from playground.runner import Services, _reviewer_supervisor_refusal, run_attempt
 
 REPO = Path(__file__).resolve().parents[1]
 MODEL = "qwen3.8:27b-dflash2-nvfp4-64k"
@@ -178,6 +178,7 @@ def test_ollama_reviewer__payload_is_one_fresh_nonstreaming_message(ollama_serve
         ({"status": 200, "body": {"model": MODEL, "done": True, "eval_count": 41}}, "reviewer_invalid_usage"),
         ({"status": 200, "body": {"model": MODEL, "message": {"content": " "}, "done": True, "eval_count": 2}}, "reviewer_empty_content"),
         ({"status": 200, "raw": b"{"}, "reviewer_invalid_response"),
+        ({"status": 200, "raw": b'{"a":' * 10000 + b"0" + b"}" * 10000}, "reviewer_invalid_response"),
     ],
 )
 def test_ollama_reviewer__invalid_complete_response_is_a_soft_miss(ollama_server, response, problem):
@@ -221,18 +222,57 @@ def test_ollama_reviewer__truncated_content_length_is_a_soft_miss(ollama_server)
 
 
 def test_reviewer_supervisor__swap_growth_checks_parent_and_worker_observations():
-    history = [(0.0, 0.0, "self"), (30.0, 0.2, "external")]
+    now = datetime(2026, 11, 9, 3, 0, tzinfo=EASTERN)
+    spec = attempt_spec(now, client("http://127.0.0.1:12345"))
+    history = [(30.0, 0.2, "external")]
     worker_reading = {
         "at": 31.0,
         "free_gib": 20,
         "swap_gib": 0.71,
+        "pressure": "normal",
+        "mains": True,
         "own_gib": 8,
         "tool_gib": 1,
         "awake_seconds": 7200,
         "cause": "external",
     }
 
-    assert _reviewer_swap_growth(worker_reading, history) == "operational_abort"
+    with pytest.raises(Stop, match="swap_growth") as raised:
+        Guard.validate_reading(
+            spec,
+            worker_reading,
+            31.0,
+            swaps=history,
+            emit=lambda *_: None,
+        )
+    assert raised.value.outcome == "operational_abort"
+
+
+@pytest.mark.parametrize(
+    "reading,admission,reason,outcome",
+    [
+        (Reading(31, 20, swap_gib=0.5, own_gib=11, cause="external"), False, "own_memory_limit", "failed"),
+        (Reading(31, 20, swap_gib=0.5, tool_gib=99, cause="external"), False, "tool_memory_limit", "failed"),
+        (Reading(31, 20, swap_gib=0.5, cause="external"), True, "swap_growth", "setup_failure"),
+    ],
+)
+def test_guard__memory_limit_and_admission_precede_swap_outcome(reading, admission, reason, outcome):
+    now = datetime(2026, 11, 9, 3, 0, tzinfo=EASTERN)
+    spec = attempt_spec(now, client("http://127.0.0.1:12345"))
+    history = [(30.0, 0.0, "self")]
+
+    with pytest.raises(Stop) as raised:
+        Guard.validate_reading(
+            spec,
+            reading,
+            31.0,
+            admission=admission,
+            swaps=history,
+            emit=lambda *_: None,
+        )
+
+    assert raised.value.reason == reason
+    assert raised.value.outcome == outcome
 
 
 @pytest.mark.parametrize(
@@ -275,6 +315,7 @@ def test_reviewer_supervisor__invalid_priority_cannot_extend_inference(priority,
         activity,
         time.monotonic(),
         [],
+        False,
         lambda _reading: None,
         lambda: None,
     )
@@ -309,7 +350,8 @@ def test_reviewer_supervisor__invalid_memory_is_recorded_as_error_before_seriali
         activity,
         time.monotonic() - 3,
         [],
-        memories.append,
+        False,
+        lambda kind, reading: memories.append((kind, reading)),
         lambda: errors.append({"type": "InvalidReading"}),
     )
 
@@ -317,6 +359,20 @@ def test_reviewer_supervisor__invalid_memory_is_recorded_as_error_before_seriali
     assert memories == []
     assert errors == [{"type": "InvalidReading"}]
     assert encode(errors[0]) == '{"type": "InvalidReading"}'
+
+
+def test_guard__window_uses_utc_order_during_repeated_daylight_hour():
+    now = datetime(2026, 11, 1, 1, 45, tzinfo=EASTERN, fold=0)
+    spec = attempt_spec(now, client("http://127.0.0.1:12345"))
+    spec = Spec(
+        **{
+            **spec.__dict__,
+            "window_start": datetime(2026, 11, 1, 1, 0, tzinfo=EASTERN, fold=0),
+            "window_end": datetime(2026, 11, 1, 1, 45, tzinfo=EASTERN, fold=1),
+        }
+    )
+
+    assert Guard.window_open(spec, now)
 
 
 def test_ollama_reviewer__model_identity_requires_one_exact_inventory_match(ollama_server):

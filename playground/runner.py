@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import multiprocessing
-import math
 import os
 import signal
 import threading
@@ -11,7 +10,7 @@ import time
 from dataclasses import dataclass
 
 from .contracts import Checker, Clock, Gateway, Host, Request, Reviewer, Spec, Tool, Tools
-from .gates import CLEANUP_SECONDS, EASTERN, MODEL_GROWTH_GIB, RESERVE_GIB, SWAP_HISTORY_SECONDS, SWAP_WINDOW_SECONDS, TOOLS_GIB, Guard, Lease, SAMPLE_SECONDS, Stop
+from .gates import CLEANUP_SECONDS, EASTERN, Guard, Lease, SAMPLE_SECONDS, Stop
 from .records import Records
 from .pascal.gateway import HermesGateway
 from .transport import HermesControl, OwnedControl, policy
@@ -448,47 +447,15 @@ def _bounded_observation(call, timeout=0.1):
     return result[0]
 
 
-def _reading_fields(reading):
-    keys = ("at", "free_gib", "swap_gib", "own_gib", "tool_gib", "awake_seconds")
-    try:
-        values = tuple(reading[key] for key in keys) if isinstance(reading, dict) else tuple(
-            getattr(reading, key) for key in keys
-        )
-    except (AttributeError, KeyError, TypeError):
-        return None
-    if any(
-        not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0
-        for value in values
-    ):
-        return None
-    return values
-
-
-def _reviewer_swap_growth(reading, swap_history):
-    if isinstance(reading, dict):
-        at, swap_gib, cause = reading["at"], reading["swap_gib"], reading["cause"]
-    else:
-        at, swap_gib, cause = reading.at, reading.swap_gib, reading.cause
-    latest_swap_at = max(at, max((sample_at for sample_at, _, _ in swap_history), default=at))
-    swap_history[:] = [
-        (sample_at, value, sample_cause)
-        for sample_at, value, sample_cause in swap_history
-        if latest_swap_at - sample_at <= SWAP_HISTORY_SECONDS
-    ]
-    causes = [
-        cause if at >= sample_at else sample_cause
-        for sample_at, value, sample_cause in swap_history
-        if abs(at - sample_at) <= SWAP_WINDOW_SECONDS
-        and (swap_gib - value if at >= sample_at else value - swap_gib) >= 0.5
-    ]
-    if not causes:
-        swap_history.append((at, swap_gib, cause))
-        return None
-    return "operational_abort" if all(item == "external" for item in causes) else "failed"
-
-
 def _reviewer_supervisor_refusal(
-    services, spec, activity, memory_sampled_at, swap_history, emit_memory, emit_invalid_memory
+    services,
+    spec,
+    activity,
+    memory_sampled_at,
+    swap_history,
+    admission,
+    emit_memory,
+    emit_invalid_memory,
 ):
     """Keep safety checks live while the owned worker waits in blocking HTTP."""
     mono = services.clock.monotonic()
@@ -496,7 +463,7 @@ def _reviewer_supervisor_refusal(
     local = now.astimezone(EASTERN)
     if not (local.hour >= 22 or local.hour < 6):
         return "operational_abort", "night_window", mono, True, memory_sampled_at
-    if now < spec.window_start or now >= spec.window_end:
+    if not Guard.window_open(spec, now):
         return "operational_abort", "window_closed", mono, True, memory_sampled_at
 
     known, closed, signal_at = activity.state(time.monotonic())
@@ -517,38 +484,14 @@ def _reviewer_supervisor_refusal(
         return "setup_failure", "priority_unknown", mono, False, memory_sampled_at
     if closed:
         return "operational_abort", "captain_activity", at, at >= 0, memory_sampled_at
-    if (
-        not priority.known
-        or not isinstance(priority.at, (int, float))
-        or not math.isfinite(priority.at)
-    ):
+    try:
+        reason, signal_at = Guard.priority_state(spec, priority, mono)
+    except Stop:
         return "setup_failure", "priority_unknown", mono, False, memory_sampled_at
-    age = mono - priority.at
-    if not 0 <= age <= 5:
-        return "setup_failure", "priority_unknown", mono, False, memory_sampled_at
-    countdown = priority.protected_in_seconds
-    if (
-        countdown is not None
-        and (not isinstance(countdown, (int, float)) or not math.isfinite(countdown))
-        and not priority.captain_active
-        and not priority.protected_active
-    ):
-        return "setup_failure", "priority_unknown", mono, False, memory_sampled_at
-    if priority.captain_active:
-        at = priority.captain_at
-        if at is not None and (
-            not isinstance(at, (int, float)) or not math.isfinite(at) or at > mono
-        ):
-            return "operational_abort", "captain_activity", mono, False, memory_sampled_at
-        return "operational_abort", "captain_activity", at if at is not None else mono, at is not None, memory_sampled_at
-    if not priority.lease_valid:
-        return "operational_abort", "lease_lost", mono, True, memory_sampled_at
-    if priority.eval_35b_active:
-        return "operational_abort", "35b_eval", mono, True, memory_sampled_at
-    if priority.protected_active or (countdown is not None and countdown - age <= 10):
-        return "operational_abort", "protected_job", mono, True, memory_sampled_at
-    if not priority.night_admitted:
-        return "operational_abort", "night_admission_lost", mono, True, memory_sampled_at
+    if reason:
+        if reason == "captain_activity":
+            return "operational_abort", reason, signal_at if signal_at is not None else mono, signal_at is not None, memory_sampled_at
+        return "operational_abort", reason, mono, True, memory_sampled_at
 
     if mono - memory_sampled_at >= 2:
         ok, reading = _bounded_observation(services.host.memory)
@@ -558,31 +501,25 @@ def _reviewer_supervisor_refusal(
                 return "operational_abort", "captain_activity", at, at >= 0, memory_sampled_at
             return "setup_failure", "invalid_reading", mono, False, memory_sampled_at
         mono = services.clock.monotonic()
-        if _reading_fields(reading) is None:
-            emit_invalid_memory()
-            return "setup_failure", "invalid_reading", mono, False, mono
-        emit_memory(reading)
         known, closed, at = activity.state(time.monotonic())
         if not known:
             return "setup_failure", "priority_unknown", mono, False, memory_sampled_at
         if closed:
             return "operational_abort", "captain_activity", at, at >= 0, memory_sampled_at
-        if not 0 <= mono - reading.at <= 5:
-            return "setup_failure", "stale_reading", mono, False, mono
-        if reading.own_gib > TOOLS_GIB + MODEL_GROWTH_GIB:
-            return "failed", "own_memory_limit", mono, True, mono
-        if reading.tool_gib > spec.limits.tool_gib:
-            return "failed", "tool_memory_limit", mono, True, mono
-        if reading.pressure != "normal":
-            outcome = "operational_abort" if reading.cause == "external" else "failed"
-            return outcome, "memory_pressure", mono, True, mono
-        if not reading.mains:
-            return "operational_abort", "mains_lost", mono, True, mono
-        if reading.free_gib < RESERVE_GIB:
-            return "operational_abort" if reading.cause == "external" else "failed", "memory_headroom", mono, True, mono
-        outcome = _reviewer_swap_growth(reading, swap_history)
-        if outcome is not None:
-            return outcome, "swap_growth", mono, True, mono
+        try:
+            Guard.validate_reading(
+                spec,
+                reading,
+                mono,
+                admission=admission,
+                swaps=swap_history,
+                emit=emit_memory,
+            )
+        except Stop as stop:
+            if stop.reason == "invalid_reading":
+                emit_invalid_memory()
+            signal_known = stop.reason not in {"invalid_reading", "stale_reading"}
+            return stop.outcome, stop.reason, mono, signal_known, mono
         memory_sampled_at = mono
     return None, None, None, True, memory_sampled_at
 
@@ -633,6 +570,7 @@ def run_attempt(spec: Spec, actions, services: Services, records: Records):
         signal_known = True
         memory_sampled_at = time.monotonic()
         swap_history = []
+        parent_admission = True
         try:
             if staged:
                 # Construct before fork, start the monitor only after fork.
@@ -654,7 +592,8 @@ def run_attempt(spec: Spec, actions, services: Services, records: Records):
                         services.activity_monitor.activity,
                         memory_sampled_at,
                         swap_history,
-                        lambda reading: records.event(spec.attempt_id, "memory", vars(reading)),
+                        parent_admission,
+                        lambda kind, reading: records.event(spec.attempt_id, kind, reading),
                         lambda: records.event(
                             spec.attempt_id, "error", {"type": "InvalidReading"}
                         ),
@@ -704,12 +643,16 @@ def run_attempt(spec: Spec, actions, services: Services, records: Records):
                         parent.send("continue")
                     elif kind == "event":
                         event_kind, event_data = data[:2]
-                        if ollama_reviewer and event_kind == "memory" and _reading_fields(event_data) is None:
+                        if ollama_reviewer and event_kind == "memory" and not Guard.valid_reading(event_data):
                             records.event(
                                 spec.attempt_id, "error", {"type": "InvalidReading"}
                             )
                             parent.send("durable")
-                            result = ("setup_failure", "invalid_reading", services.clock.now())
+                            result = (
+                                "setup_failure" if parent_admission else "failed",
+                                "invalid_reading",
+                                services.clock.now(),
+                            )
                             break
                         try:
                             records.event(spec.attempt_id, *data)
@@ -730,11 +673,21 @@ def run_attempt(spec: Spec, actions, services: Services, records: Records):
                             control.register(data[1]["id"])
                         if ollama_reviewer and data[0] == "reply":
                             control.completed_response(data[1]["request_id"], data[1])
-                        swap_refusal = None
+                        guard_refusal = None
                         if ollama_reviewer and data[0] == "memory":
-                            outcome = _reviewer_swap_growth(data[1], swap_history)
-                            if outcome is not None:
-                                swap_refusal = (outcome, "swap_growth", services.clock.now())
+                            try:
+                                Guard.validate_reading(
+                                    spec,
+                                    data[1],
+                                    time.monotonic(),
+                                    admission=parent_admission,
+                                    swaps=swap_history,
+                                    emit=lambda *_: None,
+                                )
+                            except Stop as stop:
+                                guard_refusal = (stop.outcome, stop.reason, services.clock.now())
+                        if ollama_reviewer and data[0] == "review_mode":
+                            parent_admission = False
                         if monitored_transport and data[0] == "cleanup_started":
                             signal_known = signal_known and data[1].get("signal_time_known") is True
                             if data[1].get("source_time_os_monotonic"):
@@ -743,8 +696,8 @@ def run_attempt(spec: Spec, actions, services: Services, records: Records):
                                 cancel_os_started = time.monotonic()
                             control.cancel()
                         parent.send("durable")
-                        if swap_refusal is not None:
-                            result = swap_refusal
+                        if guard_refusal is not None:
+                            result = guard_refusal
                             break
                     elif kind == "terminal":
                         result = data

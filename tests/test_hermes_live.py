@@ -170,7 +170,6 @@ def test_hermes_live__local_token_cap_rejects_reported_overage(hermes_fake):
 
 def test_hermes_live__builder_only_driver_applies_reply_through_page_tools():
     from playground.contracts import Reply
-    from playground.review import LoopState
 
     spec = SimpleNamespace(
         review=None,
@@ -182,7 +181,9 @@ def test_hermes_live__builder_only_driver_applies_reply_through_page_tools():
     attempt = SimpleNamespace(
         spec=spec,
         guard=SimpleNamespace(check=lambda **_: None),
-        request=lambda *_, **__: Reply("request:1", '{"read": [], "write": {"index.html": "<h1>Ready</h1>"}}', 12),
+        request=lambda *_, **__: Reply(
+            "request:1", '{"read": [], "write": {"index.html": "<h1>Ready</h1>"}}', 12
+        ),
         tool=lambda action: seen.append(action) or {"ok": True},
         check_page=lambda **_: {"checker_complete": True, "page": True},
         emit=lambda *_: None,

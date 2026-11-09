@@ -2,7 +2,7 @@
 
 Overnight build experiments made by Pascal, a Hermes agent, using only local models.
 
-Pascal researches and proposes builds. Each approved build becomes a rung on a ladder of increasingly hard challenges. Pascal makes up to three sequential attempts of at most 120 minutes per night, inside Nightshift's window with captain work always first, and daytime attempts need Korab's approval each time. A checker that runs separately from Pascal judges whether the result works. The point where Pascal starts failing is the measure of what the local models can do.
+Pascal researches and proposes builds. Each approved build becomes a rung on a ladder of increasingly hard challenges. Attempts run inside Nightshift's window with captain work always first, and daytime attempts need Korab's approval each time. The live P5 builder gets one attempt of at most 120 minutes per night; [its contract](docs/p5-live.md) owns the live limits. A checker that runs separately from Pascal judges whether the result works. The point where Pascal starts failing is the measure of what the local models can do.
 
 The first track is interactive 3D web pages, run locally only.
 

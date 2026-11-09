@@ -561,6 +561,7 @@ class BuilderOnlyLoop:
             header=f"PLAYGROUND BUILDER PACK v1 round {round_no} step {step}",
         )
 
+
 def ask_reviewer(attempt, pack, images, seen):
     """One reviewer request. Problems drop the note; they cannot end the attempt."""
     review = attempt.spec.review

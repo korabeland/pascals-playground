@@ -308,7 +308,8 @@ class Attempt:
                     {
                         "at": signal_at if signal_at is not None else services.clock.monotonic(),
                         "signal_time_known": signal_time_known,
-                        "source_time_os_monotonic": self.lease.reason == "captain_activity" and signal_at is not None,
+                        "source_time_os_monotonic": self.lease.reason == "captain_activity"
+                        and signal_at is not None,
                     },
                 )
             if not self.cancel():
@@ -348,7 +349,9 @@ def _worker(connection, inherited_lock, inherited_parent, supervisor_pid, spec, 
 
     def emit(kind, data):
         with event_lock:
-            connection.send(("event", (kind, data, services.clock.now(), services.clock.monotonic() - started)))
+            connection.send(
+                ("event", (kind, data, services.clock.now(), services.clock.monotonic() - started))
+            )
             connection.recv()  # Durable commit precedes the associated service action.
 
     try:
@@ -550,7 +553,9 @@ def run_attempt(spec: Spec, actions, services: Services, records: Records):
                                     if cleanup.get("unknown_request_ids")
                                     else "upstream_release_unproven"
                                 )
-                                outcome = "setup_failure" if reason == "hermes_run_ownership_unknown" else "failed"
+                                outcome = (
+                                    "setup_failure" if reason == "hermes_run_ownership_unknown" else "failed"
+                                )
                                 result = (outcome, reason, services.clock.now())
                     finally:
                         services.activity_monitor.close()

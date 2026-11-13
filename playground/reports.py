@@ -128,10 +128,12 @@ def eval_row(record):
 
 
 def condition(record):
-    """Keep full-process, solo and each reviewer model apart in exports too."""
+    """Keep the builder and any review setup apart in exports."""
+    builder = record["model_and_profile"]["models"][0]
+    builder_identity = f"builder={builder[0]}@{builder[1]}"
     review = record.get("review")
     if not review:
-        return "playground-offline-unscored-export"
+        return f"playground-offline-unscored-export:{builder_identity}"
     mode = review.get("mode", {}).get("mode", "unrecorded")
     if mode in ("full", "calibration"):
         reviewer = "+".join(f"{tag}@{sha}" for tag, sha in review["reviewer_models"]) or "none"
@@ -143,7 +145,10 @@ def condition(record):
         profile = review.get("comparison_reviewer_profile_hash") or review["reviewer_profile_hash"] or "none"
         role = "comparison_reviewer"
     arm = review.get("arm", "unrecorded")
-    return f"playground-offline-unscored-export:{mode}:{role}={reviewer}:profile={profile}:arm={arm}"
+    return (
+        f"playground-offline-unscored-export:{builder_identity}:{mode}:"
+        f"{role}={reviewer}:profile={profile}:arm={arm}"
+    )
 
 
 def export_evals(records, attempt_id):

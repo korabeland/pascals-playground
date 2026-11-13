@@ -3,8 +3,10 @@
 import json
 import os
 import threading
+import time
 import tomllib
 from dataclasses import replace
+from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
@@ -12,8 +14,10 @@ from types import SimpleNamespace
 import pytest
 
 from playground.pascal.activity import Activity, Monitor, PriorityHost
+from playground.pascal.builders import select_builder_profile
 from playground.pascal.gateway import HermesGateway
 from playground.pascal.profile import Profile
+from playground.contracts import Spec
 from playground.review import BuilderOnlyLoop
 from playground.transport import HermesControl, policy
 
@@ -125,6 +129,58 @@ def test_hermes_live__v023_runs_api_uses_frozen_profile_and_model(hermes_fake):
         __import__("time").sleep(0.01)
     assert reply.text == "page task response"
     assert reply.tokens == 4
+
+
+def test_hermes_live__dflash2_selection_is_frozen_and_bound_to_gateway(hermes_fake):
+    source = Profile(PROFILE)
+    pascal = select_builder_profile(source, "pascal-35b")
+    assert pascal.hash == source.hash
+    selected = select_builder_profile(source, "dflash2-27b")
+    tampered = select_builder_profile(source, "dflash2-27b")
+    tampered.config["model"]["default"] = "qwen3.6-35b-a3b"
+    with pytest.raises(ValueError, match="selected builder identity changed"):
+        tampered.verify()
+    hermes_fake.served_model = "qwen3.8:27b-dflash2-nvfp4-64k"
+    assert source.config["model"]["default"] == "qwen3.6-35b-a3b"
+    assert selected.hash != source.hash
+    activity = Activity()
+    activity.idle_sample(30)
+    client = HermesGateway(selected, activity, hermes_fake.endpoint, "fake-key")
+    assert client.identity() == (selected.hash, client.models)
+    assert client.models[0][0] == "qwen3.8:27b-dflash2-nvfp4-64k"
+    client.begin("night-task:27b", "Build the approved page", 100, __import__("time").monotonic() + 5)
+    assert hermes_fake.started.wait(1)
+    assert hermes_fake.body["model"] == "qwen3.8:27b-dflash2-nvfp4-64k"
+    assert hermes_fake.body["model_options"]["reasoning"] == {"enabled": True}
+    reply = None
+    for _ in range(100):
+        reply = client.poll("night-task:27b")
+        if reply is not None:
+            break
+        time.sleep(0.01)
+    assert reply.text == "page task response"
+
+    now = datetime.now(timezone.utc)
+    spec = Spec(
+        "dflash2-attempt",
+        "night",
+        0,
+        "synthetic",
+        "Build",
+        "playground",
+        selected.hash,
+        client.models,
+        now,
+        now + timedelta(hours=1),
+    )
+    approved = spec.binding()
+    other_builder = HermesGateway(
+        select_builder_profile(source, "pascal-35b"), activity, hermes_fake.endpoint, "fake-key"
+    )
+    assert (
+        approved
+        != replace(spec, profile_hash=other_builder.profile.hash, models=other_builder.models).binding()
+    )
 
 
 def test_hermes_live__enabled_toolset_refuses_profile(hermes_fake):

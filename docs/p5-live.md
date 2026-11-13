@@ -19,6 +19,20 @@ any skill list other than the single frozen `playground-safety` skill. It sends
 the frozen profile's model, provider, thinking setting and instructions. The
 completed run must report the actual served provider and model.
 
+The live builder can select either the frozen Pascal identity `pascal-35b`
+(`qwen3.6-35b-a3b`) or `dflash2-27b`
+(`qwen3.8:27b-dflash2-nvfp4-64k`). The latter uses the same frozen Playground
+instructions, safety skill, provider, and thinking setting. Selection changes
+the profile identity and resolved model digest, so the attempt approval binds
+the chosen builder. The stored cohort and eval export condition include the
+builder model. The 35B identity keeps its existing profile hash and request
+settings.
+
+Before a real 27B attempt, the operator must confirm that the named Hermes
+`playground` profile can serve the selected model. If Hermes requires a
+model-specific profile, the operator must prepare and review that profile
+before admission. This change does not create or edit a Hermes profile.
+
 The v0.23 request accepts `model_options.max_tokens` without applying it to
 agent construction. The adapter therefore rejects replies whose reported token
 usage exceeds the local cap after generation; this is not an upstream token cap.

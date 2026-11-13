@@ -27,6 +27,7 @@ def test_evals__opt_in_export__isolated_and_idempotent(rig, tmp_path):
     rows = list(csv.DictReader(path.read_text().splitlines()))
     assert len(rows) == 1 and rows[0]["run_id"] == "attempt-1"
     assert rows[0]["failure_reason"] == ""
+    assert "builder=fake-local@digest-1" in rows[0]["condition"]
     assert path.parent == rig.store.root
     assert path.stat().st_mode & 0o077 == 0
     assert original.read_text() == "original results\n"

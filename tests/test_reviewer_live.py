@@ -12,6 +12,7 @@ import multiprocessing
 import os
 import select
 import socket
+import subprocess
 import stat
 import threading
 import time
@@ -31,7 +32,7 @@ from playground.live_host import LiveClock, MacHost
 from playground.nightshift import OWNERS, ScheduleState
 from playground.records import Records
 from playground.review import CALIBRATION_FIXTURES
-from playground.reviewer_live import Environment
+from playground.reviewer_live import Environment, _canary_worker
 
 REPO = Path(__file__).resolve().parents[1]
 MODEL = "qwen3.8:27b-dflash2-nvfp4-64k"
@@ -240,6 +241,26 @@ def test_canary__pinned_version_and_unload_after_kill__passes_with_private_recor
     assert state.payloads[0]["model"] == MODEL and state.payloads[0]["stream"] is False
 
 
+def test_canary_worker__exits_when_its_supervisor_is_gone():
+    ctx = multiprocessing.get_context("fork")
+    parent, child = ctx.Pipe()
+    process = ctx.Process(target=_canary_worker, args=(child, None, time.monotonic() + 10, -1))
+    try:
+        process.start()
+        child.close()
+        process.join(timeout=2)
+        survived = process.is_alive()
+        if survived:
+            process.kill()
+            process.join(timeout=2)
+        assert not survived
+    finally:
+        parent.close()
+        if process.is_alive():
+            process.kill()
+            process.join(timeout=2)
+
+
 def test_canary__model_stays_loaded_after_kill__fails(ollama, tmp_path):
     """Catches: treating a closed client connection as proof that inference stopped."""
     state, endpoint = ollama
@@ -273,6 +294,49 @@ def test_canary__request_finishes_before_cancel__is_not_a_pass(ollama, tmp_path)
 
     _, record = written(tmp_path, "reviewer-canary")
     assert record["reason"] == "request_finished_before_cancel" and not record["passed"]
+
+
+def test_canary__late_absence_does_not_prove_release(ollama, tmp_path, monkeypatch):
+    state, endpoint = ollama
+    state.block_first = True
+    import playground.reviewer_live as live
+
+    timeouts = []
+
+    def late_resident(_endpoint, _model, timeout=2):
+        timeouts.append(timeout)
+        if len(timeouts) == 1:
+            return True
+        time.sleep(2.05)
+        return False
+
+    monkeypatch.setattr(live, "resident", late_resident)
+    assert run(tmp_path, endpoint, "reviewer-canary") == 1
+
+    _, record = written(tmp_path, "reviewer-canary")
+    assert record["reason"] == "inference_not_proven_stopped" and not record["passed"]
+    assert len(timeouts) == 2 and timeouts[1] <= live.RELEASE_SECONDS
+
+
+def test_canary__admission_swap_baseline_is_shared_with_supervision(ollama, tmp_path):
+    state, endpoint = ollama
+    state.block_first = True
+
+    class RisingSwapHost(Host):
+        def __init__(self):
+            self.samples = 0
+
+        def memory(self):
+            swap = 0 if self.samples == 0 else 0.6
+            self.samples += 1
+            return Reading(time.monotonic(), 20, swap_gib=swap, own_gib=1, awake_seconds=20_000)
+
+    env = environment()
+    env.host = RisingSwapHost()
+    assert run(tmp_path, endpoint, "reviewer-canary", env=env) == 1
+
+    _, record = written(tmp_path, "reviewer-canary")
+    assert record["reason"] == "swap_growth" and not record["passed"]
 
 
 def test_canary__captain_activity_at_admission__sends_no_request(ollama, tmp_path):
@@ -423,15 +487,40 @@ EXAMPLES = {
 
 
 @pytest.mark.parametrize("model,path", EXAMPLES.items())
-def test_job_examples__one_model_playground_priority_and_cover_the_peak(model, path):
+def test_job_examples__run_declared_command_with_recording_python(model, path, tmp_path):
     job = tomllib.loads(path.read_text())["job"]
     assert job["priority"] == "playground" and job["models"] == [model]
     assert job["project"] == "pascals-playground" and job["on_preempt"] == "kill-safe"
     assert job["peak_gb"] == 30  # What the P5 job declares and the tenant accepts.
     assert job["estimate_min"] <= job["duration_cap_min"] <= 480
-    command = " ".join(job["command"])
-    assert f"--model {model}" in command and "reviewer-calibrate" in command and "--canary" in command
-    assert "--ollama-version" in command and "--approval-reference" in command
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    standin = bin_dir / "python3"
+    standin.write_text('#!/bin/sh\nprintf \'%s\\0\' "$@" > "$PLAYGROUND_STANDIN_ARGS"\n')
+    standin.chmod(0o700)
+    (tmp_path / ".zprofile").write_text('export PATH="$PLAYGROUND_REPO/bin:$PATH"\n')
+    recorded_args = tmp_path / "arguments.bin"
+    env = os.environ.copy()
+    env.update(
+        PLAYGROUND_REPO=str(tmp_path),
+        PLAYGROUND_STANDIN_ARGS=str(recorded_args),
+        ZDOTDIR=str(tmp_path),
+        PATH=f"{bin_dir}{os.pathsep}{env.get('PATH', '')}",
+    )
+    result = subprocess.run(job["command"], env=env, capture_output=True, text=True, timeout=10)
+    assert result.returncode == 0, result.stderr
+    assert recorded_args.read_bytes().split(b"\0")[:-1] == [
+        b"-m",
+        b"playground",
+        b"reviewer-calibrate",
+        b"--model",
+        model.encode(),
+        b"--canary",
+        b"--ollama-version",
+        b"0.40.16",
+        b"--approval-reference",
+        REFERENCE.encode(),
+    ]
 
 
 @pytest.mark.skipif(

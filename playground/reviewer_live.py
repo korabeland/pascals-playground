@@ -14,7 +14,9 @@ import json
 import multiprocessing
 import os
 import re
+import signal
 import sys
+import threading
 import time
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -131,8 +133,8 @@ def _port(endpoint):
     return parsed.port
 
 
-def _get(endpoint, path):
-    connection = http.client.HTTPConnection("127.0.0.1", _port(endpoint), timeout=2)
+def _get(endpoint, path, timeout=2):
+    connection = http.client.HTTPConnection("127.0.0.1", _port(endpoint), timeout=timeout)
     try:
         connection.request("GET", path, headers={"Accept": "application/json"})
         response = connection.getresponse()
@@ -158,11 +160,11 @@ def installed_digest(endpoint, model):
     return matches[0]["digest"]
 
 
-def resident(endpoint, model):
+def resident(endpoint, model, timeout=2):
     """Whether Ollama still holds this model in memory. keep_alive 0 unloads it when work ends."""
     return any(
         isinstance(entry, dict) and model in (entry.get("name"), entry.get("model"))
-        for entry in _get(endpoint, "/api/ps").get("models", [])
+        for entry in _get(endpoint, "/api/ps", timeout=timeout).get("models", [])
     )
 
 
@@ -222,13 +224,29 @@ def _command(args):
     return [sys.executable, "-m", "playground", args.command, "--model", args.model]
 
 
-def _canary_worker(connection, reviewer, deadline):
+def _canary_worker(connection, reviewer, deadline, supervisor_pid):
     os.setsid()
-    connection.send(("ready", None))
-    connection.recv()  # The parent owns this process group before any request starts.
-    reviewer.begin("canary-1", CANARY_PROMPT, CANARY_CAP, deadline)
-    reply = reviewer.poll("canary-1")
-    connection.send(("done", getattr(reply, "problem", "no_reply")))
+    orphan_stop = threading.Event()
+
+    def watch_supervisor():
+        while not orphan_stop.wait(0.05):
+            if os.getppid() != supervisor_pid:
+                try:
+                    os.killpg(os.getpid(), signal.SIGKILL)
+                except ProcessLookupError:
+                    os.kill(os.getpid(), signal.SIGKILL)
+                return
+
+    threading.Thread(target=watch_supervisor, daemon=True).start()
+    try:
+        connection.send(("ready", None))
+        connection.recv()  # The parent owns this process group before any request starts.
+        reviewer.begin("canary-1", CANARY_PROMPT, CANARY_CAP, deadline)
+        reply = reviewer.poll("canary-1")
+        connection.send(("done", getattr(reply, "problem", "no_reply")))
+    finally:
+        orphan_stop.set()
+        connection.close()
 
 
 def run_canary(args, env, records):
@@ -277,7 +295,6 @@ def run_canary(args, env, records):
         activity = Activity()
         monitor = Monitor(activity, read_idle=env.read_idle)
         services = SimpleNamespace(clock=env.clock, host=PriorityHost(tenant, activity))
-        swaps = []
         guard = Guard(
             spec,
             env.clock,
@@ -295,7 +312,8 @@ def run_canary(args, env, records):
     ctx = multiprocessing.get_context("fork")
     parent, child = ctx.Pipe()
     started = time.monotonic()
-    process = ctx.Process(target=_canary_worker, args=(child, reviewer, started + 120))
+    supervisor_pid = os.getpid()
+    process = ctx.Process(target=_canary_worker, args=(child, reviewer, started + 120, supervisor_pid))
     sampled_at, ready, cancel_at = started, False, None
     try:
         process.start()
@@ -316,7 +334,7 @@ def run_canary(args, env, records):
             nonlocal sampled_at
             while time.monotonic() < until:
                 _, reason, _, _, sampled_at = _reviewer_supervisor_refusal(
-                    services, spec, activity, sampled_at, swaps, False, lambda *_: None, lambda: None
+                    services, spec, activity, sampled_at, guard.swaps, False, lambda *_: None, lambda: None
                 )
                 if reason:
                     return reason
@@ -342,11 +360,19 @@ def run_canary(args, env, records):
         cancel_at = time.monotonic()
         _kill_owned_group(process, ready)
         released_after = None
-        while time.monotonic() - cancel_at <= RELEASE_SECONDS:
-            if not resident(args.endpoint, args.model):
-                released_after = time.monotonic() - cancel_at
+        release_deadline = cancel_at + RELEASE_SECONDS
+        while time.monotonic() < release_deadline:
+            remaining = release_deadline - time.monotonic()
+            if remaining <= 0:
                 break
-            time.sleep(0.05)
+            absent = not resident(args.endpoint, args.model, timeout=remaining)
+            observed_at = time.monotonic()
+            if absent and observed_at <= release_deadline:
+                released_after = observed_at - cancel_at
+                break
+            if observed_at >= release_deadline:
+                break
+            time.sleep(min(0.05, release_deadline - observed_at))
         facts = {
             "seconds_to_load": loaded_at,
             "settle_seconds": SETTLE_SECONDS,

@@ -146,6 +146,8 @@ treat a closed client connection as proof that Ollama stopped inference.
 Lab runs a pinned-version cancellation canary before the six fixtures on the
 first calibration night. Do not use that night's fixture results unless the
 canary passes.
+`python3 -m playground reviewer-canary` and `reviewer-calibrate` run the canary and
+one calibration night. See [reviewer-live-calibration.md](reviewer-live-calibration.md).
 Timeouts, dropped connections, incomplete replies, model errors, malformed
 JSON, wrong model names, missing or invalid token counts, and empty content each
 record one reviewer miss. The six-fixture calibration continues, and only the

@@ -303,11 +303,11 @@ def test_guard__memory_limit_and_admission_precede_swap_outcome(reading, admissi
 
 
 @pytest.mark.parametrize(
-    "priority,expected",
+    "priority_factory,expected",
     [
-        (Priority(time.monotonic(), protected_in_seconds=float("nan")), "priority_unknown"),
+        (lambda: Priority(time.monotonic(), protected_in_seconds=float("nan")), "priority_unknown"),
         (
-            Priority(
+            lambda: Priority(
                 time.monotonic(),
                 captain_active=True,
                 captain_at=time.monotonic() + 60,
@@ -317,13 +317,12 @@ def test_guard__memory_limit_and_admission_precede_swap_outcome(reading, admissi
         ),
     ],
 )
-def test_reviewer_supervisor__invalid_priority_cannot_extend_inference(priority, expected):
-    from dataclasses import replace
+def test_reviewer_supervisor__invalid_priority_cannot_extend_inference(priority_factory, expected):
     from types import SimpleNamespace
 
     now = datetime(2026, 11, 9, 3, 0, tzinfo=EASTERN)
     clock = SharedClock(now)
-    priority = replace(priority, at=time.monotonic())
+    priority = priority_factory()
 
     class Host:
         def priority(self):

@@ -76,6 +76,22 @@ def _swap_used_gib(swapusage):
     return value / 1024 if match[2] == "M" else value
 
 
+def _owned_tree_gib(processes, root_pid):
+    rows = {}
+    for line in processes.splitlines():
+        pid, parent, rss = (int(value) for value in line.split())
+        rows[pid] = (parent, rss)
+    if root_pid not in rows:
+        raise ValueError("owned process is absent")
+    owned = {root_pid}
+    while True:
+        children = {pid for pid, (parent, _) in rows.items() if parent in owned}
+        if children <= owned:
+            break
+        owned.update(children)
+    return sum(rows[pid][1] for pid in owned) / (1024 * 1024)
+
+
 class MacHost:
     """Memory, power and sleep-hold readings from standard macOS commands.
 
@@ -100,6 +116,9 @@ class MacHost:
                 r"PreventSystemSleep\s+1", _run(self.run, ["/usr/bin/pmset", "-g", "assertions"])
             )
             rss = int(_run(self.run, ["/bin/ps", "-o", "rss=", "-p", str(self.pid)])) * 1024 / GIB
+            tool = _owned_tree_gib(
+                _run(self.run, ["/bin/ps", "-axo", "pid=,ppid=,rss="]), self.pid
+            )
         except Exception:
             return Reading(at, 0, 0, "unknown", False, 0, 0, 0)
         now = self.clock.now()
@@ -108,7 +127,7 @@ class MacHost:
             dawn += timedelta(days=1)
         awake = (dawn.astimezone(timezone.utc) - now.astimezone(timezone.utc)).total_seconds() if held else 0
         return Reading(
-            at, free, swap, PRESSURE_LEVELS.get(level, "unknown"), mains, awake, rss, 0, cause="unknown"
+            at, free, swap, PRESSURE_LEVELS.get(level, "unknown"), mains, awake, rss, tool, cause="unknown"
         )
 
     def priority(self):

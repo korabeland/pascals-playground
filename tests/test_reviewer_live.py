@@ -26,7 +26,7 @@ import pytest
 from playground.__main__ import main as cli
 from playground.__main__ import parser
 from playground.contracts import Priority, Reading
-from playground.gates import EASTERN
+from playground.gates import EASTERN, Guard, Stop
 from playground.live_host import LiveClock, MacHost
 from playground.nightshift import OWNERS, ScheduleState
 from playground.records import Records
@@ -376,7 +376,7 @@ def test_cli__existing_commands_keep_their_shape_and_models_must_be_approved():
     assert args.canary and args.model == MODEL
 
 
-def test_mac_host__reads_fail_closed_and_parse_real_command_shapes():
+def test_mac_host__reads_fail_closed_and_enforces_owned_tree_cap_at_normal_pressure():
     outputs = {
         "/usr/bin/vm_stat": "Mach Virtual Memory Statistics: (page size of 16384 bytes)\n"
         "Pages free:  1000.\nPages inactive:  1000.\nPages speculative:  500.\nPages purgeable:  500.\n",
@@ -385,6 +385,7 @@ def test_mac_host__reads_fail_closed_and_parse_real_command_shapes():
         "/usr/bin/pmset -g batt": "Now drawing from 'AC Power'\n -InternalBattery-0 100%",
         "/usr/bin/pmset -g assertions": "   PreventSystemSleep            1\n",
         "/bin/ps -o rss= -p 7": " 1048576\n",
+        "/bin/ps -axo pid=,ppid=,rss=": "7 1 1048576\n8 7 1048576\n9 8 2097152\n10 9 262144\n11 1 3145728\n",
     }
 
     def runner(argv, **_):
@@ -398,6 +399,15 @@ def test_mac_host__reads_fail_closed_and_parse_real_command_shapes():
     assert reading.pressure == "normal" and reading.mains
     assert reading.free_gib == pytest.approx(3000 * 16384 / 1024**3)
     assert reading.swap_gib == 1 and reading.own_gib == 1
+    assert reading.tool_gib == pytest.approx(4.25)
+    with pytest.raises(Stop, match="tool_memory_limit"):
+        Guard.validate_reading(
+            SimpleNamespace(limits=SimpleNamespace(tool_gib=1)),
+            reading,
+            reading.at,
+            swaps=[],
+            emit=lambda *_: None,
+        )
     assert reading.awake_seconds == pytest.approx(3 * 3600, abs=1)
     outputs["/usr/bin/pmset -g assertions"] = "   PreventSystemSleep            0\n"
     assert MacHost(clock, runner, pid=7).memory().awake_seconds == 0

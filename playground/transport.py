@@ -11,11 +11,42 @@ from .fakes import FakeGateway
 from .gates import Stop
 from .pascal.activity import PriorityHost
 from .pascal.gateway import Gateway, HermesGateway, Pending
+from .reviewer_ollama import OllamaReviewer
 
 
 def policy(services, spec=None):
     gateway = services.gateway
     reviewer = getattr(services, "reviewer", None)
+    if isinstance(reviewer, OllamaReviewer):
+        review = getattr(spec, "review", None)
+        tenant = getattr(services.host, "host", None)
+        if (
+            type(gateway) is FakeGateway
+            and gateway.transport == "fake"
+            and spec is not None
+            and spec.mode == "night"
+            and spec.rung == 0
+            and review is not None
+            and review.arm == "calibration"
+            and review.builder_requests == 0
+            and len(review.reviewer_models) == 1
+            and review.reviewer_models == ((reviewer.model, reviewer.model_digest),)
+            and review.reviewer_profile_hash == reviewer.profile_hash
+            and type(services.host) is PriorityHost
+            and services.activity_monitor is not None
+            and services.activity_monitor.activity is services.host.activity
+            and callable(getattr(tenant, "admits_live", None))
+            and tenant.admits_live(spec)
+        ):
+            return {
+                "mode": "ollama-calibration-night-live",
+                "inference": "local Ollama reviewer; synchronous non-streaming request in the owned attempt worker",
+                "reviewer_model": reviewer.model,
+                "reviewer_digest": reviewer.model_digest,
+                "cancellation": "parent reaps the owned worker; server-side stop requires the lab canary",
+                "daytime_inference": "disabled",
+            }
+        raise Stop("p4r_live_reviewer_forbidden", "setup_failure")
     if reviewer is not None and not (
         isinstance(reviewer, FakeGateway)
         and reviewer.transport == "fake"

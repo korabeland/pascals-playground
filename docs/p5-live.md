@@ -1,6 +1,6 @@
 # P5 live path
 
-P5 adds two explicit live boundaries. The builder uses the authenticated Hermes
+P5 adds explicit live boundaries. The builder uses the authenticated Hermes
 API server at `/p/playground/v1/runs`. Nightshift submission renders the
 validated `[job]` table and invokes `python3 -m nightshift.submit` with the
 explicit Nightshift config. Both paths require a rung-zero night attempt that
@@ -45,5 +45,8 @@ attempt record keeps that tenant peak separate from the 10 GiB own-process limit
 used by the deterministic checker.
 Submission uses a temporary TOML file in the private Records directory, passes
 an explicit Nightshift checkout and config, and removes the file afterward.
+For live reviewer calibration limits and proof requirements, see the
+[P4R reviewer contract](review-p4r.md#live-ollama-calibration).
+
 Tests inject fake API and submit boundaries. They never call Hermes, Ollama or
 the live Nightshift queue.

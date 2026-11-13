@@ -65,6 +65,109 @@ class Guard:
         self.swaps = []
         self.last_sample = None
 
+    @staticmethod
+    def window_open(spec, now):
+        now_utc = utc_instant(now)
+        return utc_instant(spec.window_start) <= now_utc < utc_instant(spec.window_end)
+
+    @staticmethod
+    def priority_state(spec, priority, mono):
+        try:
+            known_time = math.isfinite(priority.at) and 0 <= mono - priority.at <= 5
+        except (TypeError, ValueError):
+            known_time = False
+        if not priority.known or not known_time:
+            raise Stop("priority_unknown", "setup_failure")
+        countdown = priority.protected_in_seconds
+        try:
+            invalid_countdown = countdown is not None and not math.isfinite(countdown)
+        except (TypeError, ValueError):
+            invalid_countdown = True
+        if invalid_countdown and not priority.captain_active and not priority.protected_active:
+            raise Stop("priority_unknown", "setup_failure")
+        effective_countdown = (
+            countdown - (mono - priority.at) if countdown is not None and not invalid_countdown else None
+        )
+        reason = None
+        if priority.captain_active:
+            reason = "captain_activity"
+        elif not priority.lease_valid:
+            reason = "lease_lost"
+        elif priority.eval_35b_active:
+            reason = "35b_eval"
+        elif priority.protected_active or (effective_countdown is not None and effective_countdown <= 10):
+            reason = "protected_job"
+        elif spec.mode == "day" and not (priority.standup_finished and priority.handback_recorded):
+            reason = "morning_not_ready"
+        elif spec.mode == "night" and not priority.night_admitted:
+            reason = "night_admission_lost"
+        signal_at = priority.captain_at if reason == "captain_activity" else mono
+        try:
+            if signal_at is not None and (not math.isfinite(signal_at) or signal_at > mono):
+                signal_at = None
+        except (TypeError, ValueError):
+            signal_at = None
+        return reason, signal_at
+
+    @staticmethod
+    def valid_reading(reading):
+        keys = ("at", "free_gib", "swap_gib", "own_gib", "tool_gib", "awake_seconds")
+        try:
+            values = (
+                tuple(reading[key] for key in keys)
+                if isinstance(reading, dict)
+                else tuple(getattr(reading, key) for key in keys)
+            )
+            return all(math.isfinite(value) and value >= 0 for value in values)
+        except (AttributeError, KeyError, TypeError, ValueError):
+            return False
+
+    @staticmethod
+    def validate_reading(spec, reading, mono, *, admission=False, swaps, emit):
+        if not Guard.valid_reading(reading):
+            raise Stop("invalid_reading", "setup_failure" if admission else "failed")
+        data = dict(reading) if isinstance(reading, dict) else vars(reading)
+        emit("memory", data)
+        at = data["at"]
+        outcome = "operational_abort" if data.get("cause") == "external" else "failed"
+        if admission:
+            outcome = "setup_failure"
+        if not 0 <= mono - at <= 5:
+            raise Stop("stale_reading", "setup_failure" if admission else "failed")
+        if data["own_gib"] > TOOLS_GIB + MODEL_GROWTH_GIB:
+            raise Stop("own_memory_limit")
+        if data["tool_gib"] > spec.limits.tool_gib:
+            raise Stop("tool_memory_limit")
+        if data.get("pressure") != "normal":
+            raise Stop("memory_pressure", outcome)
+        if not data.get("mains"):
+            raise Stop("mains_lost", "setup_failure" if admission else "operational_abort")
+        if data["free_gib"] < (RESERVE_GIB + TOOLS_GIB + MODEL_GROWTH_GIB if admission else RESERVE_GIB):
+            raise Stop("memory_headroom", outcome)
+        awake_remaining = data["awake_seconds"] - (mono - at)
+        if admission and awake_remaining < spec.limits.elapsed_seconds:
+            raise Stop("awake_not_guaranteed", "setup_failure")
+        latest_swap_at = max(at, max((sample_at for sample_at, _, _ in swaps), default=at))
+        swaps[:] = [
+            (sample_at, value, cause)
+            for sample_at, value, cause in swaps
+            if latest_swap_at - sample_at <= SWAP_HISTORY_SECONDS
+        ]
+        swap_causes = [
+            (data.get("cause", "unknown") if at >= sample_at else cause)
+            for sample_at, value, cause in swaps
+            if abs(at - sample_at) <= SWAP_WINDOW_SECONDS
+            and (data["swap_gib"] - value if at >= sample_at else value - data["swap_gib"]) >= 0.5
+        ]
+        if swap_causes:
+            swap_outcome = (
+                "setup_failure"
+                if admission
+                else ("operational_abort" if all(cause == "external" for cause in swap_causes) else "failed")
+            )
+            raise Stop("swap_growth", swap_outcome)
+        swaps.append((at, data["swap_gib"], data.get("cause", "unknown")))
+
     def check(self, *, admission=False, request=False):
         now, mono = self.clock.now(), self.clock.monotonic()
         if self.lease.reason:
@@ -72,9 +175,8 @@ class Guard:
         if mono - self.started >= self.spec.limits.elapsed_seconds - CLEANUP_SECONDS:
             raise Stop("elapsed_limit")
         now_utc = utc_instant(now)
-        window_start_utc = utc_instant(self.spec.window_start)
         window_end_utc = utc_instant(self.spec.window_end)
-        if not window_start_utc <= now_utc < window_end_utc:
+        if not self.window_open(self.spec, now):
             raise Stop("window_closed", "setup_failure" if admission else "operational_abort")
         local = now.astimezone(EASTERN)
         minutes = local.hour * 60 + local.minute + local.second / 60
@@ -86,35 +188,13 @@ class Guard:
 
         p = self.host.priority()
         mono = self.clock.monotonic()
-        if not math.isfinite(p.at) or not 0 <= mono - p.at <= 5 or not p.known:
-            raise Stop("priority_unknown", "setup_failure")
-        countdown = p.protected_in_seconds
-        if (
-            countdown is not None
-            and not math.isfinite(countdown)
-            and not p.captain_active
-            and not p.protected_active
-        ):
-            self.lease.close("priority_unknown", mono)
-            raise Stop("priority_unknown", "setup_failure")
-        effective_countdown = countdown - (mono - p.at) if countdown is not None else None
-        reason = None
-        if p.captain_active:
-            reason = "captain_activity"
-        elif not p.lease_valid:
-            reason = "lease_lost"
-        elif p.eval_35b_active:
-            reason = "35b_eval"
-        elif p.protected_active or (effective_countdown is not None and effective_countdown <= 10):
-            reason = "protected_job"
-        elif self.spec.mode == "day" and not (p.standup_finished and p.handback_recorded):
-            reason = "morning_not_ready"
-        elif self.spec.mode == "night" and not p.night_admitted:
-            reason = "night_admission_lost"
+        try:
+            reason, signal_at = self.priority_state(self.spec, p, mono)
+        except Stop as stop:
+            if stop.reason == "priority_unknown":
+                self.lease.close("priority_unknown", mono)
+            raise
         if reason:
-            signal_at = p.captain_at if reason == "captain_activity" else mono
-            if signal_at is not None and (not math.isfinite(signal_at) or signal_at > mono):
-                signal_at = None
             self.lease.close(reason, signal_at)
             raise Stop(reason, "setup_failure" if admission else "operational_abort")
 
@@ -140,50 +220,7 @@ class Guard:
             m = self.host.memory()
             mono = self.clock.monotonic()
             self.last_sample = mono
-            nums = (m.at, m.free_gib, m.swap_gib, m.own_gib, m.tool_gib, m.awake_seconds)
-            if any(not math.isfinite(v) or v < 0 for v in nums):
-                raise Stop("invalid_reading", "setup_failure" if admission else "failed")
-            self.emit("memory", vars(m))
-            if not 0 <= mono - m.at <= 5:
-                raise Stop("stale_reading", "setup_failure" if admission else "failed")
-            outcome = "operational_abort" if m.cause == "external" else "failed"
-            if admission:
-                outcome = "setup_failure"
-            # An attempt's measured breach wins over simultaneous external pressure.
-            own_limit = TOOLS_GIB + MODEL_GROWTH_GIB
-            if m.own_gib > own_limit:
-                raise Stop("own_memory_limit")
-            if m.tool_gib > self.spec.limits.tool_gib:
-                raise Stop("tool_memory_limit")
-            if m.pressure != "normal":
-                raise Stop("memory_pressure", outcome)
-            if not m.mains:
-                raise Stop("mains_lost", "setup_failure" if admission else "operational_abort")
-            if m.free_gib < (RESERVE_GIB + TOOLS_GIB + MODEL_GROWTH_GIB if admission else RESERVE_GIB):
-                raise Stop("memory_headroom", outcome)
-            awake_remaining = m.awake_seconds - (mono - m.at)
-            if admission and awake_remaining < self.spec.limits.elapsed_seconds:
-                raise Stop("awake_not_guaranteed", "setup_failure")
-            latest_swap_at = max(m.at, max((t for t, _, _ in self.swaps), default=m.at))
-            self.swaps = [
-                (t, v, cause) for t, v, cause in self.swaps if latest_swap_at - t <= SWAP_HISTORY_SECONDS
-            ]
-            swap_causes = [
-                (m.cause if m.at >= t else cause)
-                for t, v, cause in self.swaps
-                if abs(m.at - t) <= SWAP_WINDOW_SECONDS
-                and (m.swap_gib - v if m.at >= t else v - m.swap_gib) >= 0.5
-            ]
-            if swap_causes:
-                swap_outcome = (
-                    "setup_failure"
-                    if admission
-                    else (
-                        "operational_abort" if all(cause == "external" for cause in swap_causes) else "failed"
-                    )
-                )
-                raise Stop("swap_growth", swap_outcome)
-            self.swaps.append((m.at, m.swap_gib, m.cause))
+            self.validate_reading(self.spec, m, mono, admission=admission, swaps=self.swaps, emit=self.emit)
 
         if sampled:
             if self.gateway.identity() != (self.spec.profile_hash, self.spec.models):

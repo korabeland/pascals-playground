@@ -187,6 +187,8 @@ class Reply:
     text: str
     tokens: int
     cut_off: bool = False
+    problem: str | None = None
+    transport_complete: bool = False
 
 
 @dataclass(frozen=True)

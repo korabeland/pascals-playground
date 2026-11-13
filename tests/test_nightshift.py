@@ -3,6 +3,7 @@
 from datetime import datetime
 
 import pytest
+import tomllib
 
 from conftest import FakeAdmission
 from playground.gates import EASTERN, Stop
@@ -17,6 +18,60 @@ def test_tenant__live_aux_changes_ceiling__uses_reserved_floor(tenant_rig, aux, 
     assert rules.ceiling == ceiling
     assert data["job"]["peak_gb"] == 2
     assert spec.admission_reference.startswith("nightshift-build-only:")
+
+
+def test_tenant__reviewer_calibration__declares_only_its_reviewer_model(tenant_rig, tmp_path):
+    from dataclasses import replace
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    from playground.contracts import Approval, Review
+    from playground.nightshift import Tenant, rung_binding
+
+    tenant, clock, _ = tenant_rig(rung=0, peak_gib=24)
+    review = Review(
+        "calibration",
+        builder_requests=0,
+        reviewer_requests=6,
+        reviewer_profile_hash="reviewer-profile",
+        reviewer_models=(("qwen3.8:27b-dflash2-nvfp4-64k", "reviewer-digest"),),
+    )
+    spec = replace(tenant.spec, review=review)
+    spec = replace(
+        spec,
+        approval=Approval("approved-calibration", spec.window_start, "captain", rung_binding(spec)),
+    )
+    calibration = Tenant(clock, tenant.host, tenant.rules, tenant.schedule, spec, peak_gib=24)
+
+    admitted, job = calibration.prepare(["/usr/bin/false"])
+
+    assert job["job"]["models"] == ["qwen3.8:27b-dflash2-nvfp4-64k"]
+    assert admitted.admission_reference.startswith("nightshift-reviewer-calibration:")
+    assert calibration.admits_live(admitted)
+
+    records_root = tmp_path / "private"
+    records_root.mkdir(mode=0o700)
+    nightshift = tmp_path / "nightshift"
+    nightshift.mkdir()
+    config = tmp_path / "nightshift.toml"
+    config.write_text("[nightshift]\n")
+    submitted = []
+
+    def submit(command, **kwargs):
+        submitted.append((command, Path(command[3]).read_text()))
+        return SimpleNamespace(returncode=0, stdout="accepted")
+
+    submitted_spec, output = calibration.submit(
+        ["python3", "-m", "playground.calibrate"],
+        records_root,
+        nightshift,
+        config,
+        runner=submit,
+    )
+    assert submitted_spec.review.reviewer_models == review.reviewer_models
+    assert output == "accepted"
+    assert submitted[0][0][0:3] == ["python3", "-m", "nightshift.submit"]
+    assert tomllib.loads(submitted[0][1])["job"]["models"] == ["qwen3.8:27b-dflash2-nvfp4-64k"]
 
 
 @pytest.mark.parametrize(

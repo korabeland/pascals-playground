@@ -189,7 +189,7 @@ class OllamaReviewer:
             )
             try:
                 result = json.loads(data)
-            except (json.JSONDecodeError, UnicodeDecodeError, RecursionError):
+            except (UnicodeDecodeError, RecursionError, ValueError):
                 self._store(request_id, "reviewer_invalid_response", complete=True)
                 return
             if status != 200:

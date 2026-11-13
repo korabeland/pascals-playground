@@ -179,6 +179,7 @@ def test_ollama_reviewer__payload_is_one_fresh_nonstreaming_message(ollama_serve
         ({"status": 200, "body": {"model": MODEL, "message": {"content": " "}, "done": True, "eval_count": 2}}, "reviewer_empty_content"),
         ({"status": 200, "raw": b"{"}, "reviewer_invalid_response"),
         ({"status": 200, "raw": b'{"a":' * 10000 + b"0" + b"}" * 10000}, "reviewer_invalid_response"),
+        ({"status": 200, "raw": b'{"n":' + b"9" * 5000 + b"}"}, "reviewer_invalid_response"),
     ],
 )
 def test_ollama_reviewer__invalid_complete_response_is_a_soft_miss(ollama_server, response, problem):

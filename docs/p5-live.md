@@ -45,14 +45,8 @@ attempt record keeps that tenant peak separate from the 10 GiB own-process limit
 used by the deterministic checker.
 Submission uses a temporary TOML file in the private Records directory, passes
 an explicit Nightshift checkout and config, and removes the file afterward.
-The reviewer path is separate. One admitted Nightshift calibration job may use
-one local Ollama reviewer model. Each fixture gets a fresh, one-message
-conversation through a synchronous non-streaming `/api/chat` request inside the
-owned attempt worker. The parent supervisor keeps checking captain activity,
-protected jobs, memory and the 06:00 deadline, then kills and reaps the worker
-when a guard closes. A client disconnect does not prove server inference
-stopped. Lab runs the pinned-version cancellation canary on the first
-calibration night. See [the reviewer transport contract](review-p4r.md#live-ollama-calibration).
+For live reviewer calibration limits and proof requirements, see the
+[P4R reviewer contract](review-p4r.md#live-ollama-calibration).
 
 Tests inject fake API and submit boundaries. They never call Hermes, Ollama or
 the live Nightshift queue.

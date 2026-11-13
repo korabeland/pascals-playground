@@ -105,7 +105,9 @@ class OllamaReviewer:
                     raise ValueError("reviewer response exceeds the byte limit")
             chunks = bytearray()
             while True:
-                remaining = self.timeout if deadline is None else min(self.timeout, deadline - time.monotonic())
+                remaining = (
+                    self.timeout if deadline is None else min(self.timeout, deadline - time.monotonic())
+                )
                 if remaining <= 0:
                     raise TimeoutError("reviewer request deadline expired")
                 sock.settimeout(remaining)
@@ -184,9 +186,7 @@ class OllamaReviewer:
             "options": {"num_predict": cap},
         }
         try:
-            status, data = self._json(
-                "/api/chat", payload, deadline=deadline, request_id=request_id
-            )
+            status, data = self._json("/api/chat", payload, deadline=deadline, request_id=request_id)
             try:
                 result = json.loads(data)
             except (UnicodeDecodeError, RecursionError, ValueError):
@@ -254,4 +254,3 @@ class OllamaReviewer:
         # The live worker owns the socket. The parent closes it by killing that
         # worker group; this method only acknowledges already completed requests.
         return request_id not in self._active
-

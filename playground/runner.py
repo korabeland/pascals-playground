@@ -422,7 +422,9 @@ class OllamaControl:
             "request_ids": sorted(self.pending),
             "local_complete": local_complete,
             "upstream_released": upstream,
-            "server_release_evidence": "complete HTTP response" if upstream else "not proven by client disconnect",
+            "server_release_evidence": "complete HTTP response"
+            if upstream
+            else "not proven by client disconnect",
             "seconds": elapsed,
             "signal_time_known": signal_known,
             "target_met": local_complete and upstream and signal_known and elapsed <= 2,
@@ -490,7 +492,13 @@ def _reviewer_supervisor_refusal(
         return "setup_failure", "priority_unknown", mono, False, memory_sampled_at
     if reason:
         if reason == "captain_activity":
-            return "operational_abort", reason, signal_at if signal_at is not None else mono, signal_at is not None, memory_sampled_at
+            return (
+                "operational_abort",
+                reason,
+                signal_at if signal_at is not None else mono,
+                signal_at is not None,
+                memory_sampled_at,
+            )
         return "operational_abort", reason, mono, True, memory_sampled_at
 
     if mono - memory_sampled_at >= 2:
@@ -594,9 +602,7 @@ def run_attempt(spec: Spec, actions, services: Services, records: Records):
                         swap_history,
                         parent_admission,
                         lambda kind, reading: records.event(spec.attempt_id, kind, reading),
-                        lambda: records.event(
-                            spec.attempt_id, "error", {"type": "InvalidReading"}
-                        ),
+                        lambda: records.event(spec.attempt_id, "error", {"type": "InvalidReading"}),
                     )
                     outcome, reason, signal_at, signal_known, memory_sampled_at = refusal
                     if reason is not None:
@@ -644,9 +650,7 @@ def run_attempt(spec: Spec, actions, services: Services, records: Records):
                     elif kind == "event":
                         event_kind, event_data = data[:2]
                         if ollama_reviewer and event_kind == "memory" and not Guard.valid_reading(event_data):
-                            records.event(
-                                spec.attempt_id, "error", {"type": "InvalidReading"}
-                            )
+                            records.event(spec.attempt_id, "error", {"type": "InvalidReading"})
                             parent.send("durable")
                             result = (
                                 "setup_failure" if parent_admission else "failed",

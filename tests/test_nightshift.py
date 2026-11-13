@@ -71,9 +71,7 @@ def test_tenant__reviewer_calibration__declares_only_its_reviewer_model(tenant_r
     assert submitted_spec.review.reviewer_models == review.reviewer_models
     assert output == "accepted"
     assert submitted[0][0][0:3] == ["python3", "-m", "nightshift.submit"]
-    assert tomllib.loads(submitted[0][1])["job"]["models"] == [
-        "qwen3.8:27b-dflash2-nvfp4-64k"
-    ]
+    assert tomllib.loads(submitted[0][1])["job"]["models"] == ["qwen3.8:27b-dflash2-nvfp4-64k"]
 
 
 @pytest.mark.parametrize(

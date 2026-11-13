@@ -494,7 +494,8 @@ class Records:
             ]
             staged = any(
                 event["kind"] == "network_policy"
-                and event["data"].get("mode") in (
+                and event["data"].get("mode")
+                in (
                     "staged-pascal-mock-only",
                     "hermes-night-live",
                     "ollama-calibration-night-live",

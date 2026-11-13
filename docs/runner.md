@@ -1,6 +1,6 @@
 # Playground runner
 
-P1 provides an offline attempt runner and testable safety contracts. Phase 2 adds staged Pascal wiring for a loopback mock peer; [docs/pascal-p2.md](pascal-p2.md) owns its transport and activity contract. P5 adds an explicit Hermes v0.23 API path for rung-zero night attempts admitted by the Playground Nightshift tenant. It uses the named `playground` profile route and requires the server to report no enabled tools and only the frozen safety skill. It never reads `~/.hermes`; the API key and endpoint are explicit inputs. The reviewer remains fake-only, and daytime inference stays disabled. P3's shelf and independent browser checker are described in [docs/checker-p3.md](checker-p3.md).
+P1 provides an offline attempt runner and testable safety contracts. Phase 2 adds staged Pascal wiring for a loopback mock peer; [docs/pascal-p2.md](pascal-p2.md) owns its transport and activity contract. P5 adds an explicit Hermes v0.23 API path for rung-zero night attempts admitted by the Playground Nightshift tenant. It uses the named `playground` profile route and requires the server to report no enabled tools and only the frozen safety skill. It never reads `~/.hermes`; the API key and endpoint are explicit inputs. Live reviewer calibration limits and proof requirements are in the [P4R reviewer contract](review-p4r.md#live-ollama-calibration). Daytime inference stays disabled. P3's shelf and independent browser checker are described in [docs/checker-p3.md](checker-p3.md).
 
 ## One attempt
 

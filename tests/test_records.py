@@ -428,9 +428,7 @@ def test_night_slots__fake_attempt_does_not_consume_p5_live_slot(rig):
     rig.store.reserve(live, rig.now, transport_mode="hermes-night-live")
 
 
-@pytest.mark.parametrize(
-    "mode", ["hermes-night-live", "ollama-calibration-night-live"]
-)
+@pytest.mark.parametrize("mode", ["hermes-night-live", "ollama-calibration-night-live"])
 def test_recovery__abandoned_live_request_requires_release_proof(rig, mode):
     attempt = replace(spec(rig.now), attempt_id="abandoned-live")
     with rig.store.claim(attempt.attempt_id):

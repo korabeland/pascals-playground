@@ -298,9 +298,7 @@ class Tenant:
         """True only for the exact rung-zero build or reviewer attempt prepared."""
         review = spec.review
         supported = review is None or (
-            review.arm == "calibration"
-            and review.builder_requests == 0
-            and len(review.reviewer_models) == 1
+            review.arm == "calibration" and review.builder_requests == 0 and len(review.reviewer_models) == 1
         )
         return bool(
             self.admitted_binding

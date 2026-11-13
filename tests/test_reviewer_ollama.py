@@ -528,8 +528,9 @@ def test_reviewer_supervisor__blocking_request_is_owned_and_safety_stays_live(
     assert state.disconnected.wait(1)
     assert time.monotonic() - signal_at <= 2
     record = result[0]
-    assert record["outcome"]["kind"] == expected
+    assert record["outcome"]["kind"] == "upstream_release_unproven"
     cancellation = next(item["data"] for item in record["log"] if item["kind"] == "cancellation")
+    assert cancellation["reason"] == expected
     assert cancellation["request_ack"] is True
     assert cancellation["seconds"] <= 2
     assert cancellation["server_release_proven"] is False
@@ -614,4 +615,4 @@ def test_reviewer_supervisor__socket_timeout_is_miss_and_next_fixture_runs(ollam
 
     assert len(state.payloads) == 6
     assert all(case["status"] == "request_timeout" for case in record["review"]["calibration"]["cases"])
-    assert record["outcome"]["kind"] == "reviewer_calibration_auto_screen_missed"
+    assert record["outcome"]["kind"] == "upstream_release_unproven"

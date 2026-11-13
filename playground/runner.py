@@ -775,7 +775,7 @@ def run_attempt(spec: Spec, actions, services: Services, records: Records):
                                 )
                             if not cleanup["local_complete"]:
                                 result = ("failed", "reviewer_worker_cleanup_failed", services.clock.now())
-                            elif not cleanup["upstream_released"] and not ollama_reviewer:
+                            elif not cleanup["upstream_released"]:
                                 reason = (
                                     "hermes_run_ownership_unknown"
                                     if cleanup.get("unknown_request_ids")

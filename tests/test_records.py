@@ -428,18 +428,24 @@ def test_night_slots__fake_attempt_does_not_consume_p5_live_slot(rig):
     rig.store.reserve(live, rig.now, transport_mode="hermes-night-live")
 
 
-def test_recovery__abandoned_hermes_request_requires_release_proof(rig):
-    attempt = replace(spec(rig.now), attempt_id="abandoned-hermes")
+@pytest.mark.parametrize(
+    "mode", ["hermes-night-live", "ollama-calibration-night-live"]
+)
+def test_recovery__abandoned_live_request_requires_release_proof(rig, mode):
+    attempt = replace(spec(rig.now), attempt_id="abandoned-live")
     with rig.store.claim(attempt.attempt_id):
         rig.store.start(attempt, rig.now)
         rig.store.event(
             attempt.attempt_id,
             "network_policy",
-            {"mode": "hermes-night-live", "builder_peak_gib": 30},
+            {"mode": mode, "builder_peak_gib": 30},
         )
-        rig.store.event(attempt.attempt_id, "request", {"id": "abandoned-hermes:1"})
+        rig.store.event(attempt.attempt_id, "request", {"id": "abandoned-live:1"})
     result = rig.store.recover(rig.now + timedelta(seconds=1))
     assert result[0]["outcome"]["kind"] == "upstream_release_unproven"
+    retry = replace(attempt, attempt_id="after-abandoned-live")
+    with pytest.raises(Stop, match="upstream_release_unproven"):
+        rig.store.reserve_request(retry, rig.now, "must remain fenced")
 
 
 def test_comparison_sample__captain_aborts_do_not_complete_sample(rig, monkeypatch):

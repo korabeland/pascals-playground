@@ -494,7 +494,11 @@ class Records:
             ]
             staged = any(
                 event["kind"] == "network_policy"
-                and event["data"].get("mode") in ("staged-pascal-mock-only", "hermes-night-live")
+                and event["data"].get("mode") in (
+                    "staged-pascal-mock-only",
+                    "hermes-night-live",
+                    "ollama-calibration-night-live",
+                )
                 for event in events
             )
             requested = any(event["kind"] == "request" for event in events)
@@ -762,6 +766,7 @@ class Records:
                     staged = record["local_only_proof"]["mode"] in (
                         "staged-pascal-mock-only",
                         "hermes-night-live",
+                        "ollama-calibration-night-live",
                     )
                     unproven = (
                         staged

@@ -686,7 +686,7 @@ def run_attempt(spec: Spec, actions, services: Services, records: Records):
                                 )
                             except Stop as stop:
                                 guard_refusal = (stop.outcome, stop.reason, services.clock.now())
-                        if ollama_reviewer and data[0] == "review_mode":
+                        if ollama_reviewer and data[0] == "network_policy":
                             parent_admission = False
                         if monitored_transport and data[0] == "cleanup_started":
                             signal_known = signal_known and data[1].get("signal_time_known") is True

@@ -128,7 +128,7 @@ def eval_row(record):
 
 
 def condition(record):
-    """Keep full-process, solo and each reviewer model apart in exports too."""
+    """Keep each reviewer setup apart in exports."""
     review = record.get("review")
     if not review:
         return "playground-offline-unscored-export"

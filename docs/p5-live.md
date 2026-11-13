@@ -24,9 +24,8 @@ The live builder can select either the frozen Pascal identity `pascal-35b`
 (`qwen3.8:27b-dflash2-nvfp4-64k`). The latter uses the same frozen Playground
 instructions, safety skill, provider, and thinking setting. Selection changes
 the profile identity and resolved model digest, so the attempt approval binds
-the chosen builder. The stored cohort and eval export condition include the
-builder model. The 35B identity keeps its existing profile hash and request
-settings.
+the chosen builder. The stored cohort includes builder identity. The 35B
+identity keeps its existing profile hash and request settings.
 
 Before a real 27B attempt, the operator must confirm that the named Hermes
 `playground` profile can serve the selected model. If Hermes requires a

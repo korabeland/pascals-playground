@@ -16,9 +16,7 @@ class BuilderIdentity:
 
 BUILDER_IDENTITIES = {
     "pascal-35b": BuilderIdentity("pascal-35b", "qwen3.6-35b-a3b", "custom", True),
-    "dflash2-27b": BuilderIdentity(
-        "dflash2-27b", "qwen3.8:27b-dflash2-nvfp4-64k", "custom", True
-    ),
+    "dflash2-27b": BuilderIdentity("dflash2-27b", "qwen3.8:27b-dflash2-nvfp4-64k", "custom", True),
 }
 
 

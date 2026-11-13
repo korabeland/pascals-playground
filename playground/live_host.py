@@ -115,9 +115,7 @@ class MacHost:
                 r"PreventSystemSleep\s+1", _run(self.run, ["/usr/bin/pmset", "-g", "assertions"])
             )
             rss = int(_run(self.run, ["/bin/ps", "-o", "rss=", "-p", str(self.pid)])) * 1024 / GIB
-            tool = _owned_tree_gib(
-                _run(self.run, ["/bin/ps", "-axo", "pid=,ppid=,rss="]), self.pid
-            )
+            tool = _owned_tree_gib(_run(self.run, ["/bin/ps", "-axo", "pid=,ppid=,rss="]), self.pid)
         except Exception:
             return Reading(at, 0, 0, "unknown", False, 0, 0, 0)
         now = self.clock.now()

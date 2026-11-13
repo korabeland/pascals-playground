@@ -90,9 +90,10 @@ written. Confirm the pin before submitting. Submit with
 ## What the host readings mean
 
 No production host existed before these commands. `playground/live_host.py`
-supplies one from macOS commands. Free memory counts free, inactive,
-speculative and purgeable pages. Power comes from `pmset -g batt`. The awake
-budget is the time to the next 06:00 Eastern, and it counts only while a system
-sleep hold (Nightshift's `caffeinate`) shows in `pmset -g assertions`. A command
-that fails or cannot be read gives a reading the existing guard refuses, so the
-night does not start.
+supplies one from macOS commands. The free-memory estimate adds free and
+inactive pages. macOS already includes speculative pages in the free count, and
+purgeable pages can overlap inactive pages, so neither is added again. Power
+comes from `pmset -g batt`. The awake budget is the time to the next 06:00
+Eastern, and it counts only while a system sleep hold (Nightshift's
+`caffeinate`) shows in `pmset -g assertions`. A command that fails or cannot be
+read gives a reading the existing guard refuses, so the night does not start.

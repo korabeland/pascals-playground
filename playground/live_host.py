@@ -60,7 +60,7 @@ def _reclaimable_gib(vm_stat):
     if size is None:
         raise ValueError("unknown page size")
     pages = 0
-    for label in ("free", "inactive", "speculative", "purgeable"):
+    for label in ("free", "inactive"):
         match = re.search(rf"Pages {label}:\s+(\d+)\.", vm_stat)
         if match is None:
             raise ValueError(f"missing {label} pages")
@@ -95,9 +95,8 @@ def _owned_tree_gib(processes, root_pid):
 class MacHost:
     """Memory, power and sleep-hold readings from standard macOS commands.
 
-    Free memory counts free, inactive, speculative and purgeable pages: the
-    pages the system can hand to the model without paging. The awake budget is
-    the time to the next 06:00 Eastern, and only while a system sleep hold
+    Free memory counts free and inactive pages. The awake budget is the time to
+    the next 06:00 Eastern, and only while a system sleep hold
     (Nightshift's caffeinate) is visible. Without that hold the budget is zero.
     """
 

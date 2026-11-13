@@ -441,6 +441,31 @@ def test_calibrate__canary_then_six_fixtures__records_what_lab_signs_off_on(olla
     assert settings is None or "canary_record_sha256" in settings
 
 
+def test_calibrate__checker_driver_setup_failure_stops_before_reviewer_requests(ollama, tmp_path):
+    state, endpoint = ollama
+    state.block_first = True
+
+    class BrokenDriverBrowser(Browser):
+        def calibrate(self, *, cut_off, timeout):
+            return {
+                "record": str(self.records.root / "driver-crash.json"),
+                "status": "setup_failure",
+                "checks": {},
+                "findings": ["setup.driver_crash"],
+                "screenshots": [],
+            }
+
+    env = environment()
+    env.browser = lambda records, attempt_id, bundle: BrokenDriverBrowser(records, attempt_id, bundle)
+    assert run(tmp_path, endpoint, "reviewer-calibrate", "--canary", env=env) == 1
+
+    _, summary = written(tmp_path, "reviewer-calibration")
+    stored = Records(tmp_path / "records", REPO).read(summary["attempt_id"])
+    assert summary["reason"] == "aborted" and not summary["completed"]
+    assert stored["outcome"]["status"] == "setup_failure"
+    assert len(state.payloads) == 1
+
+
 def test_calibrate__failed_canary__runs_no_fixture(ollama, tmp_path):
     state, endpoint = ollama
     state.block_first = True
@@ -543,7 +568,7 @@ def test_live_environment__browser_config_is_calibration_only(tmp_path, monkeypa
 def test_mac_host__reads_fail_closed_and_enforces_owned_tree_cap_at_normal_pressure():
     outputs = {
         "/usr/bin/vm_stat": "Mach Virtual Memory Statistics: (page size of 16384 bytes)\n"
-        "Pages free:  1000.\nPages inactive:  1000.\nPages speculative:  500.\nPages purgeable:  500.\n",
+        "Pages free:  65536.\nPages inactive:  131072.\nPages speculative:  100.\nPages purgeable:  131072.\n",
         "/usr/sbin/sysctl -n vm.swapusage": "total = 2048.00M  used = 1024.00M  free = 1024.00M  (encrypted)",
         "/usr/sbin/sysctl -n kern.memorystatus_vm_pressure_level": "1",
         "/usr/bin/pmset -g batt": "Now drawing from 'AC Power'\n -InternalBattery-0 100%",
@@ -561,13 +586,23 @@ def test_mac_host__reads_fail_closed_and_enforces_owned_tree_cap_at_normal_press
     clock = NightClock()
     reading = MacHost(clock, runner, pid=7).memory()
     assert reading.pressure == "normal" and reading.mains
-    assert reading.free_gib == pytest.approx(3000 * 16384 / 1024**3)
+    assert reading.free_gib == pytest.approx(3)
     assert reading.swap_gib == 1 and reading.own_gib == 1
     assert reading.tool_gib == pytest.approx(4.25)
     with pytest.raises(Stop, match="tool_memory_limit"):
         Guard.validate_reading(
             SimpleNamespace(limits=SimpleNamespace(tool_gib=1)),
             reading,
+            reading.at,
+            swaps=[],
+            emit=lambda *_: None,
+        )
+    from dataclasses import replace
+
+    with pytest.raises(Stop, match="memory_headroom"):
+        Guard.validate_reading(
+            SimpleNamespace(limits=SimpleNamespace(tool_gib=1)),
+            replace(reading, own_gib=0, tool_gib=0),
             reading.at,
             swaps=[],
             emit=lambda *_: None,

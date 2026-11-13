@@ -449,7 +449,10 @@ class LiveCalibration:
 
         def guarded(bundle, case):
             attempt.guard.check(request=True)
-            return observe(bundle, case)
+            result = observe(bundle, case)
+            if result.get("status") == "setup_failure":
+                raise Stop("checker_setup_failure", "setup_failure")
+            return result
 
         cases = calibration_cases(self.env.fixtures, self.root, guarded)
         attempt.emit(

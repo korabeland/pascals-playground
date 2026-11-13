@@ -1,0 +1,17 @@
+# Reviewer calibration night for the DFlash2 27B reviewer. Submit with:
+#   python3 -m nightshift.submit examples/nightshift/reviewer-calibration-dflash2-27b.toml --config <nightshift.toml>
+# The job needs these variables in the login shell's environment (see
+# docs/reviewer-live-calibration.md): PLAYGROUND_REPO, PLAYGROUND_RECORDS,
+# PLAYGROUND_NIGHTSHIFT_CHECKOUT, PLAYGROUND_NIGHTSHIFT_CONFIG and
+# PLAYGROUND_BROWSER_CONFIG. Confirm the pinned Ollama version before submitting.
+[job]
+project = "pascals-playground"
+id = "reviewer-calibration-dflash2-27b"
+command = ["/bin/zsh", "-lc", "cd \"$PLAYGROUND_REPO\" && exec python3 -m playground reviewer-calibrate --model qwen3.8:27b-dflash2-nvfp4-64k --canary --ollama-version 0.40.16 --approval-reference 'captain: Approve (live reviewer plan)'"]
+duration_cap_min = 90
+estimate_min = 45
+peak_gb = 30
+models = ["qwen3.8:27b-dflash2-nvfp4-64k"]
+priority = "playground"
+on_preempt = "kill-safe"
+grace_s = 2

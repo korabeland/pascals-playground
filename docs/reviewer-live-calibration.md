@@ -28,6 +28,8 @@ The command writes a private record to `<records>/reviewer-canary/<id>.json`
 `passed` with a `reason`. The reasons are `release_proven`, `version_mismatch`,
 `not_admitted`, `request_finished_before_cancel`, `inference_not_proven_stopped`,
 `model_never_loaded` and `canary_error`. Exit status 0 means the canary passed.
+The canary does not need browser configuration. It still uses the shared host
+reader to measure memory for the launcher's complete owned process tree.
 
 Limit: Ollama has no run-status endpoint. A model that unloads inside the
 two-second window is the proof, and a generation that finished by itself in
@@ -79,7 +81,7 @@ Each job runs the command through `/bin/zsh -lc`. The login shell must define:
 | `PLAYGROUND_RECORDS` | private records directory outside the repository |
 | `PLAYGROUND_NIGHTSHIFT_CHECKOUT` | Nightshift checkout (code only is imported) |
 | `PLAYGROUND_NIGHTSHIFT_CONFIG` | Nightshift `nightshift.toml` |
-| `PLAYGROUND_BROWSER_CONFIG` | approved browser host JSON |
+| `PLAYGROUND_BROWSER_CONFIG` | approved browser host JSON; required for calibration only |
 
 The examples pin Ollama `0.40.16`, the version installed when they were
 written. Confirm the pin before submitting. Submit with

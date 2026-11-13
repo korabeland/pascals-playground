@@ -8,12 +8,14 @@ browser or Nightshift call is made.
 from __future__ import annotations
 
 import json
+import importlib
 import multiprocessing
 import os
 import select
 import socket
 import subprocess
 import stat
+import sys
 import threading
 import time
 import tomllib
@@ -261,6 +263,37 @@ def test_canary_worker__exits_when_its_supervisor_is_gone():
             process.join(timeout=2)
 
 
+def test_canary__interrupt_reaps_the_owned_worker(ollama, tmp_path, monkeypatch):
+    _, endpoint = ollama
+    import playground.reviewer_live as live
+
+    monkeypatch.setattr(live.OllamaReviewer, "begin", lambda *_args: None)
+    monkeypatch.setattr(live.OllamaReviewer, "poll", lambda *_args: threading.Event().wait(30))
+    killed = []
+    kill_owned_group = live._kill_owned_group
+
+    def track_kill(process, ready):
+        killed.append(process)
+        return kill_owned_group(process, ready)
+
+    def interrupt(*_args, **_kwargs):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(live, "_kill_owned_group", track_kill)
+    monkeypatch.setattr(live, "_reviewer_supervisor_refusal", interrupt)
+    with pytest.raises(KeyboardInterrupt):
+        run(tmp_path, endpoint, "reviewer-canary")
+
+    remaining = [process for process in multiprocessing.active_children() if process.is_alive()]
+    try:
+        assert killed and not remaining
+        assert all(not process.is_alive() for process in killed)
+    finally:
+        for process in remaining:
+            process.kill()
+            process.join(timeout=2)
+
+
 def test_canary__model_stays_loaded_after_kill__fails(ollama, tmp_path):
     """Catches: treating a closed client connection as proof that inference stopped."""
     state, endpoint = ollama
@@ -290,6 +323,41 @@ def test_canary__request_finishes_before_cancel__is_not_a_pass(ollama, tmp_path)
     state, endpoint = ollama
     state.finish_first_after = 0.2
 
+    assert run(tmp_path, endpoint, "reviewer-canary") == 1
+
+    _, record = written(tmp_path, "reviewer-canary")
+    assert record["reason"] == "request_finished_before_cancel" and not record["passed"]
+
+
+def test_canary__completion_during_final_settle_sleep_is_not_cancelled(ollama, tmp_path, monkeypatch):
+    _, endpoint = ollama
+    import playground.reviewer_live as live
+
+    complete = multiprocessing.get_context("fork").Event()
+    settling = [False]
+    real_sleep = time.sleep
+
+    monkeypatch.setattr(live.OllamaReviewer, "begin", lambda *_args: None)
+    monkeypatch.setattr(live.OllamaReviewer, "poll", lambda *_args: complete.wait(5))
+
+    resident_calls = 0
+
+    def resident(_endpoint, _model, timeout=2):
+        nonlocal resident_calls
+        resident_calls += 1
+        if resident_calls == 1:
+            settling[0] = True
+            return True
+        return False
+
+    def finish_during_sleep(seconds):
+        if settling[0]:
+            complete.set()
+        real_sleep(seconds)
+
+    monkeypatch.setattr(live, "resident", resident)
+    monkeypatch.setattr(live, "SETTLE_SECONDS", 0.01)
+    monkeypatch.setattr(live.time, "sleep", finish_during_sleep)
     assert run(tmp_path, endpoint, "reviewer-canary") == 1
 
     _, record = written(tmp_path, "reviewer-canary")
@@ -438,6 +506,38 @@ def test_cli__existing_commands_keep_their_shape_and_models_must_be_approved():
         top.parse_args(["reviewer-calibrate", "--model", MODEL, *common])  # needs a canary choice
     args = top.parse_args(["reviewer-calibrate", "--model", MODEL, "--canary", *common])
     assert args.canary and args.model == MODEL
+
+
+def test_live_environment__browser_config_is_calibration_only(tmp_path, monkeypatch):
+    import playground.nightshift as nightshift
+    import playground.reviewer_live as live
+
+    modules = {
+        "nightshift.lib.config": SimpleNamespace(load_config=lambda _path: object()),
+        "nightshift.lib.ollama": SimpleNamespace(client_from_config=lambda _config: object()),
+    }
+    monkeypatch.setattr(importlib, "import_module", lambda name: modules[name])
+    monkeypatch.setattr(nightshift, "NightshiftRules", lambda *_args: object())
+    monkeypatch.setattr(sys, "path", list(sys.path))
+
+    def arguments(command, browser_config=None):
+        return SimpleNamespace(
+            command=command,
+            records=tmp_path / "records",
+            nightshift_checkout=tmp_path,
+            nightshift_config=tmp_path / "nightshift.toml",
+            browser_config=browser_config,
+        )
+
+    canary = live.live_environment(arguments("reviewer-canary"))
+    assert canary.browser is None and isinstance(canary.host, MacHost)
+    with pytest.raises(SystemExit, match="browser-config"):
+        live.live_environment(arguments("reviewer-calibrate"))
+
+    browser_config = tmp_path / "browser.json"
+    browser_config.write_text("{}")
+    calibration = live.live_environment(arguments("reviewer-calibrate", browser_config))
+    assert callable(calibration.browser) and isinstance(calibration.host, MacHost)
 
 
 def test_mac_host__reads_fail_closed_and_enforces_owned_tree_cap_at_normal_pressure():

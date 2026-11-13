@@ -97,7 +97,10 @@ def live_environment(args):
     """Wire the real clock, host, Nightshift readers and browser host. Starts nothing."""
     from importlib import import_module
 
-    for name in ("records", "nightshift_checkout", "nightshift_config", "browser_config"):
+    required = ["records", "nightshift_checkout", "nightshift_config"]
+    if args.command == "reviewer-calibrate":
+        required.append("browser_config")
+    for name in required:
         if not getattr(args, name):
             raise SystemExit(f"--{name.replace('_', '-')} (or its PLAYGROUND_ variable) is required")
     checkout = Path(args.nightshift_checkout).resolve(strict=True)
@@ -107,7 +110,11 @@ def live_environment(args):
     config = import_module("nightshift.lib.config").load_config(args.nightshift_config)
     client = import_module("nightshift.lib.ollama").client_from_config(config)
     clock = LiveClock()
-    browser = browser_factory(json.loads(Path(args.browser_config).read_text()))
+    browser = (
+        browser_factory(json.loads(Path(args.browser_config).read_text()))
+        if args.command == "reviewer-calibrate"
+        else None
+    )
 
     return Environment(
         clock,
@@ -329,6 +336,15 @@ def run_canary(args, env, records):
             return done("not_admitted", stop_reason=stop.reason)
         parent.send("go")
 
+        def request_completed():
+            if not parent.poll():
+                return False
+            try:
+                message = parent.recv()
+            except EOFError:
+                return False
+            return isinstance(message, tuple) and bool(message) and message[0] == "done"
+
         def watch(until):
             """Wait until the deadline while keeping the guard live. Returns a stop reason."""
             nonlocal sampled_at
@@ -338,11 +354,15 @@ def run_canary(args, env, records):
                 )
                 if reason:
                     return reason
-                if parent.poll():
+                if request_completed():
                     return "request_finished_before_cancel"
                 if not process.is_alive():
                     return "worker_exited_early"
                 time.sleep(0.1)
+            if request_completed():
+                return "request_finished_before_cancel"
+            if not process.is_alive():
+                return "worker_exited_early"
             return None
 
         loaded_at = None
@@ -357,8 +377,16 @@ def run_canary(args, env, records):
         if stop is not None:
             _kill_owned_group(process, ready)
             return done(stop, seconds_to_load=loaded_at)
+        if request_completed():
+            _kill_owned_group(process, ready)
+            return done("request_finished_before_cancel", seconds_to_load=loaded_at)
+        if not process.is_alive():
+            _kill_owned_group(process, ready)
+            return done("worker_exited_early", seconds_to_load=loaded_at)
         cancel_at = time.monotonic()
         _kill_owned_group(process, ready)
+        if request_completed():
+            return done("request_finished_before_cancel", seconds_to_load=loaded_at)
         released_after = None
         release_deadline = cancel_at + RELEASE_SECONDS
         while time.monotonic() < release_deadline:
@@ -388,7 +416,14 @@ def run_canary(args, env, records):
             _kill_owned_group(process, ready)
         return done("canary_error", error=f"{type(exc).__name__}: {exc}")
     finally:
-        monitor.close()
+        try:
+            if process.pid is not None:
+                if process.is_alive():
+                    _kill_owned_group(process, ready)
+                else:
+                    process.join(timeout=2)
+        finally:
+            monitor.close()
 
 
 class LiveCalibration:

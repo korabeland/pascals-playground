@@ -143,7 +143,7 @@ above, plus comments (`#`) and blank lines. Values are literal text: no quotes,
 no `$` expansion. Paths must be absolute and the Hermes endpoint must be an
 `http` URL. It holds no secret; the Hermes key stays in its own key file.
 
-`pilot-jobs` refuses the file, with a message that names it, unless it:
+Both commands refuse the file, with a message that names it, unless it:
 
 - exists and is a regular file, not a symbolic link;
 - is owned by the current user;

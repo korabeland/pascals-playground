@@ -111,8 +111,11 @@ class ModelSwap:
 
     def _wait(self, model, present, until):
         while True:
-            if self.resident(model, until=until) is present:
-                return True
+            try:
+                if self.resident(model, until=until) is present:
+                    return True
+            except TimeoutError:
+                return False
             if time.monotonic() + POLL_SECONDS >= until:
                 return False
             time.sleep(POLL_SECONDS)

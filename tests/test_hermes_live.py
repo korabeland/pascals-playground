@@ -232,6 +232,7 @@ def test_hermes_live__builder_only_driver_applies_reply_through_page_tools():
         limits=SimpleNamespace(reply_tokens=1000),
         brief="Make a small page",
         previous_errors=(),
+        effective_settings=(),
     )
     seen = []
     attempt = SimpleNamespace(

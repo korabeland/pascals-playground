@@ -8,6 +8,7 @@ import signal
 import threading
 import time
 from dataclasses import dataclass
+from types import SimpleNamespace
 
 from .contracts import Checker, Clock, Gateway, Host, Request, Reviewer, Spec, Tool, Tools
 from .gates import CLEANUP_SECONDS, EASTERN, Guard, Lease, SAMPLE_SECONDS, Stop
@@ -25,6 +26,7 @@ class Services:
     checker: Checker
     activity_monitor: object = None
     reviewer: Reviewer | None = None  # P4R: a fresh, separate reviewer conversation.
+    swap: object = None  # Pilot full arm: one local model loaded at a time.
 
     @classmethod
     def staged_pascal(cls, clock, integration, tools, checker):
@@ -119,6 +121,36 @@ class Attempt:
         cap = spec.limits.reply_tokens if cap is None else cap
         if cap < 1:
             raise Stop("context_exhausted")
+        if role == "builder" and spec.review is not None and spec.review.repair_rounds is not None:
+            swap = self.services.swap
+            if swap is None:
+                raise Stop("reviewer_residency_unproven", "setup_failure")
+            started = self.services.clock.monotonic()
+            budget = spec.limits.elapsed_seconds - CLEANUP_SECONDS - (started - self.guard.started)
+            if budget <= 0:
+                raise Stop("elapsed_limit")
+            try:
+                evidence = swap.ensure_reviewer_absent(budget)
+            except Stop:
+                self.emit(
+                    "reviewer_residency",
+                    {
+                        "confirmed": False,
+                        "reviewer_unload_seconds": self.services.clock.monotonic() - started,
+                    },
+                )
+                raise
+            except Exception as exc:
+                self.emit(
+                    "reviewer_residency",
+                    {
+                        "confirmed": False,
+                        "reviewer_unload_seconds": self.services.clock.monotonic() - started,
+                    },
+                )
+                raise Stop("reviewer_residency_unproven", "setup_failure") from exc
+            self.emit("reviewer_residency", {"confirmed": True, **evidence})
+            self.guard.check(request=True)
         self.records.reserve_request(spec, self.services.clock.now(), action.prompt, role)
         request_id = f"{spec.attempt_id}:{self.requests + 1}"
         self.issued_requests.add(request_id)
@@ -415,20 +447,134 @@ class OllamaControl:
         # The supervisor closes the request by killing the owned process group.
         return None
 
-    def finish(self, *, local_complete, started, signal_known=True):
-        upstream = local_complete and self.pending <= self.completed
+    def finish(self, *, local_complete, started, signal_known=True, released=None):
+        evidence = self.completed if released is None else released
+        upstream = local_complete and self.pending <= evidence
         elapsed = time.monotonic() - started
         return {
             "request_ids": sorted(self.pending),
             "local_complete": local_complete,
             "upstream_released": upstream,
-            "server_release_evidence": "complete HTTP response"
-            if upstream
-            else "not proven by client disconnect",
+            "server_release_evidence": (
+                "confirmed reviewer unload"
+                if released is not None and upstream
+                else "complete HTTP response"
+                if upstream
+                else "not proven by client disconnect"
+            ),
             "seconds": elapsed,
             "signal_time_known": signal_known,
             "target_met": local_complete and upstream and signal_known and elapsed <= 2,
         }
+
+
+class PilotControl:
+    """Parent controls for a pilot attempt: Hermes builder runs and Ollama reviewer requests."""
+
+    def __init__(self, gateway):
+        self.hermes = HermesControl(gateway)
+        self.reviewer = OllamaControl()
+        self.pending_reviewer_swaps = []
+        self.reviewer_unloaded = set()
+
+    def register(self, request_id, role="builder"):
+        (self.reviewer if role == "reviewer" else self.hermes).register(request_id)
+        if role == "reviewer":
+            self.pending_reviewer_swaps.append(request_id)
+
+    def review_swap(self, entry):
+        if self.pending_reviewer_swaps and entry.get("reviewer_unload_seconds") is not None:
+            request_id = self.pending_reviewer_swaps.pop(0)
+            self.reviewer_unloaded.add(request_id)
+
+    def register_run(self, request_id, run_id):
+        self.hermes.register_run(request_id, run_id)
+
+    def completed(self, request_id, reply):
+        self.hermes.completed(request_id)
+        self.reviewer.completed_response(request_id, reply)
+
+    def cancel(self):
+        self.hermes.cancel()
+
+    def finish(self, *, local_complete, started, signal_known=True):
+        builder = self.hermes.finish(
+            local_complete=local_complete, started=started, signal_known=signal_known
+        )
+        reviewer = self.reviewer.finish(
+            local_complete=local_complete,
+            started=started,
+            signal_known=signal_known,
+            released=self.reviewer_unloaded,
+        )
+        return {
+            "request_ids": sorted(set(builder["request_ids"]) | set(reviewer["request_ids"])),
+            "run_ids": builder["run_ids"],
+            "unknown_request_ids": builder["unknown_request_ids"],
+            "local_complete": local_complete,
+            "upstream_released": builder["upstream_released"] and reviewer["upstream_released"],
+            "builder": builder,
+            "reviewer": reviewer,
+            "seconds": max(builder["seconds"], reviewer["seconds"]),
+            "signal_time_known": signal_known,
+            "target_met": builder["target_met"] and reviewer["target_met"],
+        }
+
+
+class ParentSampler:
+    """Host readings refreshed by a parent thread, for the pilot's parent guard.
+
+    The live tenant's priority reading runs Nightshift's occupancy and
+    admission readers, which take longer than the supervisor's 0.1 second
+    observation bound. The thread keeps the newest priority and memory
+    readings; each keeps its own timestamp, and the guard still refuses
+    readings older than five seconds. A failed read leaves no reading, so the
+    guard fails closed.
+    """
+
+    def __init__(self, host, interval=0.25):
+        self.host, self.interval = host, interval
+        self.lock = threading.Lock()
+        self.values = {"priority": None, "memory": None}
+        self.stop = threading.Event()
+        self.thread = None
+
+    def _sample(self):
+        for name in ("priority", "memory"):
+            try:
+                value = getattr(self.host, name)()
+            except Exception:
+                value = None
+            with self.lock:
+                self.values[name] = value
+
+    def start(self):
+        self._sample()
+
+        def watch():
+            while not self.stop.wait(self.interval):
+                self._sample()
+
+        self.thread = threading.Thread(target=watch, daemon=True)
+        self.thread.start()
+
+    def _read(self, name):
+        with self.lock:
+            value = self.values[name]
+        if value is None:
+            raise RuntimeError(f"no {name} reading")
+        return value
+
+    def priority(self):
+        return self._read("priority")
+
+    def memory(self):
+        return self._read("memory")
+
+    def close(self):
+        self.stop.set()
+        if self.thread is not None:
+            self.thread.join(timeout=2)
 
 
 def _bounded_observation(call, timeout=0.1):
@@ -550,8 +696,14 @@ def run_attempt(spec: Spec, actions, services: Services, records: Records):
         staged = transport_policy["mode"] == "staged-pascal-mock-only"
         hermes_live = transport_policy["mode"] == "hermes-night-live"
         ollama_reviewer = transport_policy["mode"] == "ollama-calibration-night-live"
-        monitored_transport = staged or hermes_live or ollama_reviewer
+        pilot_live = transport_policy["mode"] == "pilot-night-live"
+        # The worker can block in synchronous Ollama calls, so the parent keeps
+        # every safety check live itself. Hermes runs are owned by the parent too.
+        parent_guard = ollama_reviewer or pilot_live
+        hermes_runs = hermes_live or pilot_live
+        monitored_transport = staged or hermes_live or ollama_reviewer or pilot_live
         control = None
+        sampler = None
         ctx = multiprocessing.get_context("fork")
         parent, child = ctx.Pipe()
         process = ctx.Process(
@@ -588,14 +740,58 @@ def run_attempt(spec: Spec, actions, services: Services, records: Records):
                 control = HermesControl(services.gateway)
             elif ollama_reviewer:
                 control = OllamaControl()
+            elif pilot_live:
+                control = PilotControl(services.gateway)
             process.start()
             child.close()
             if monitored_transport:
                 services.activity_monitor.start()
+            if pilot_live:
+                # Started after the fork, so no sampler thread is inherited.
+                sampler = ParentSampler(services.host)
+                sampler.start()
+                guarded = SimpleNamespace(clock=services.clock, host=sampler)
+            else:
+                guarded = services
+
+            def register(data):
+                """Parent-side accounting for one durable worker event."""
+                if staged and data[0] == "request":
+                    control.register(data[1]["id"])
+                if hermes_live and data[0] == "request":
+                    control.register(data[1]["id"])
+                if pilot_live and data[0] == "request":
+                    control.register(data[1]["id"], data[1].get("role", "builder"))
+                if hermes_runs and data[0] == "gateway_run":
+                    control.register_run(data[1]["request_id"], data[1]["run_id"])
+                if hermes_live and data[0] == "reply":
+                    control.completed(data[1]["request_id"])
+                if pilot_live and data[0] == "review_swap":
+                    control.review_swap(data[1])
+                if pilot_live and data[0] == "reply":
+                    control.completed(data[1]["request_id"], data[1])
+                if ollama_reviewer and data[0] == "request":
+                    control.register(data[1]["id"])
+                if ollama_reviewer and data[0] == "reply":
+                    control.completed_response(data[1]["request_id"], data[1])
+
+            def drain_run_registration():
+                """Record a just-created Hermes run so its stop is owned."""
+                until = time.monotonic() + 0.25
+                while time.monotonic() < until and parent.poll(0.025):
+                    kind, data = parent.recv()
+                    if kind != "event":
+                        continue
+                    records.event(spec.attempt_id, *data)
+                    register(data)
+                    parent.send("durable")
+                    if data[0] == "gateway_run":
+                        break
+
             while time.monotonic() < deadline:
-                if ollama_reviewer:
+                if parent_guard:
                     refusal = _reviewer_supervisor_refusal(
-                        services,
+                        guarded,
                         spec,
                         services.activity_monitor.activity,
                         memory_sampled_at,
@@ -607,6 +803,8 @@ def run_attempt(spec: Spec, actions, services: Services, records: Records):
                     outcome, reason, signal_at, signal_known, memory_sampled_at = refusal
                     if reason is not None:
                         cancel_os_started = signal_at if signal_known else time.monotonic()
+                        if pilot_live and ready:
+                            drain_run_registration()
                         control.cancel()
                         result = (outcome, reason, services.clock.now())
                         break
@@ -616,21 +814,7 @@ def run_attempt(spec: Spec, actions, services: Services, records: Records):
                         signal_known = known and at >= 0
                         cancel_os_started = at if signal_known else time.monotonic()
                         if hermes_live:
-                            until = time.monotonic() + 0.25
-                            while time.monotonic() < until and parent.poll(0.025):
-                                kind, data = parent.recv()
-                                if kind != "event":
-                                    continue
-                                records.event(spec.attempt_id, *data)
-                                if data[0] == "request":
-                                    control.register(data[1]["id"])
-                                elif data[0] == "gateway_run":
-                                    control.register_run(data[1]["request_id"], data[1]["run_id"])
-                                elif data[0] == "reply":
-                                    control.completed(data[1]["request_id"])
-                                parent.send("durable")
-                                if data[0] == "gateway_run":
-                                    break
+                            drain_run_registration()
                         control.cancel()
                         result = (
                             "operational_abort" if known else "setup_failure",
@@ -649,7 +833,7 @@ def run_attempt(spec: Spec, actions, services: Services, records: Records):
                         parent.send("continue")
                     elif kind == "event":
                         event_kind, event_data = data[:2]
-                        if ollama_reviewer and event_kind == "memory" and not Guard.valid_reading(event_data):
+                        if parent_guard and event_kind == "memory" and not Guard.valid_reading(event_data):
                             records.event(spec.attempt_id, "error", {"type": "InvalidReading"})
                             parent.send("durable")
                             result = (
@@ -665,20 +849,9 @@ def run_attempt(spec: Spec, actions, services: Services, records: Records):
                             break
                         if data[0] == "checker_started":
                             browser_receipts.append(data[1]["ownership_path"])
-                        if staged and data[0] == "request":
-                            control.register(data[1]["id"])
-                        if hermes_live and data[0] == "request":
-                            control.register(data[1]["id"])
-                        if hermes_live and data[0] == "gateway_run":
-                            control.register_run(data[1]["request_id"], data[1]["run_id"])
-                        if hermes_live and data[0] == "reply":
-                            control.completed(data[1]["request_id"])
-                        if ollama_reviewer and data[0] == "request":
-                            control.register(data[1]["id"])
-                        if ollama_reviewer and data[0] == "reply":
-                            control.completed_response(data[1]["request_id"], data[1])
+                        register(data)
                         guard_refusal = None
-                        if ollama_reviewer and data[0] == "memory":
+                        if parent_guard and data[0] == "memory":
                             try:
                                 Guard.validate_reading(
                                     spec,
@@ -690,7 +863,7 @@ def run_attempt(spec: Spec, actions, services: Services, records: Records):
                                 )
                             except Stop as stop:
                                 guard_refusal = (stop.outcome, stop.reason, services.clock.now())
-                        if ollama_reviewer and data[0] == "network_policy":
+                        if parent_guard and data[0] == "network_policy":
                             parent_admission = False
                         if monitored_transport and data[0] == "cleanup_started":
                             signal_known = signal_known and data[1].get("signal_time_known") is True
@@ -749,7 +922,7 @@ def run_attempt(spec: Spec, actions, services: Services, records: Records):
                                 signal_known=signal_known,
                             )
                             records.event(spec.attempt_id, "transport_cleanup", cleanup)
-                            if ollama_reviewer and result[1] in {
+                            if parent_guard and result[1] in {
                                 "captain_activity",
                                 "protected_job",
                                 "night_window",
@@ -790,6 +963,8 @@ def run_attempt(spec: Spec, actions, services: Services, records: Records):
                                 )
                                 result = (outcome, reason, services.clock.now())
                     finally:
+                        if sampler is not None:
+                            sampler.close()
                         services.activity_monitor.close()
                     records.event(spec.attempt_id, "elapsed", time.monotonic() - supervisor_started)
                     result = (result[0], result[1], services.clock.now())

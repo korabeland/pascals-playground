@@ -48,7 +48,7 @@ class Limits:
             raise ValueError("attempt must leave two seconds for cleanup")
 
 
-ARMS = ("full", "solo", "calibration")
+ARMS = ("full", "solo", "single", "calibration")
 
 
 @dataclass(frozen=True)
@@ -57,6 +57,10 @@ class Review:
 
     One shared attempt clock (Limits.elapsed_seconds) covers both roles. Each
     role has its own request allowance; their sum must fit Limits.requests.
+
+    repair_rounds is None for the open-ended P4R loop. The diagnostician pilot
+    sets it: 0 for the single arm (the first draft, checked once) and 1 for the
+    solo and full arms (one repair round after a failed first draft).
     """
 
     arm: str
@@ -67,6 +71,7 @@ class Review:
     comparison_reviewer_models: tuple[tuple[str, str], ...] = ()
     comparison_reviewer_profile_hash: str | None = None
     builder_steps: int = 4
+    repair_rounds: int | None = None
 
     def validate(self, limits, rung):
         if self.arm not in ARMS:
@@ -76,10 +81,18 @@ class Review:
             raise ValueError("review allowances must be non-negative integers")
         if self.builder_requests + self.reviewer_requests > limits.requests:
             raise ValueError("role allowances exceed the attempt request limit")
+        if self.repair_rounds is not None and (type(self.repair_rounds) is not int or self.repair_rounds < 0):
+            raise ValueError("repair rounds must be a non-negative integer")
+        if self.arm == "calibration" and self.repair_rounds is not None:
+            raise ValueError("calibration has no repair rounds")
+        if (self.arm == "single") != (self.repair_rounds == 0):
+            raise ValueError("the single arm is exactly one round with no repair")
         reviewed = self.arm in ("full", "calibration")
         if reviewed != bool(self.reviewer_models) or reviewed != bool(self.reviewer_profile_hash):
             raise ValueError("reviewed arms need a resolved reviewer; solo has none")
-        comparison = self.arm == "solo"
+        if self.arm == "single" and self.reviewer_requests:
+            raise ValueError("the single arm has no reviewer allowance")
+        comparison = self.arm in ("solo", "single")
         if comparison != bool(self.comparison_reviewer_models) or comparison != bool(
             self.comparison_reviewer_profile_hash
         ):
@@ -148,6 +161,8 @@ class Spec:
             values.pop(key)
         if values["review"] is None:
             values.pop("review")  # Keeps pre-P4R bindings unchanged.
+        elif values["review"]["repair_rounds"] is None:
+            values["review"].pop("repair_rounds")  # Keeps pre-pilot bindings unchanged.
         values["window_start"] = self.window_start.isoformat()
         values["window_end"] = self.window_end.isoformat()
         return digest(values)

@@ -9,7 +9,11 @@ before every model request.
 
 The admitted Hermes path uses the builder-only driver. It applies the builder's
 read and write replies through Playground's confined page tools, then runs the
-deterministic checker once. It does not start a reviewer conversation.
+deterministic checker once. It does not start a reviewer conversation. The
+diagnostician pilot uses the same route with the review loop instead: up to
+one repair round, and in its full arm a 9B reviewer that is never loaded with
+the builder. A night holds either one P5 attempt or one pilot task's three
+arms. See [diagnostician-pilot.md](diagnostician-pilot.md).
 
 The Hermes URL must use loopback and the named `playground` profile. The caller
 supplies that profile's API key; no Hermes home, `.env` file or credential store

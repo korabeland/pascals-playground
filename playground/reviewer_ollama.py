@@ -28,6 +28,9 @@ APPROVED_MODELS = frozenset(
         "qwen3.8:27b-dflash2-nvfp4-64k",
     }
 )
+# The diagnostician pilot's 9B reviewer. It is a separate identity, accepted
+# only for pilot full-arm attempts; calibration nights keep APPROVED_MODELS.
+PILOT_REVIEWER_MODELS = frozenset({"qwen3.5:9b-nvfp4-64k"})
 
 
 def _profile_hash(model, digest):
@@ -62,7 +65,11 @@ class OllamaReviewer:
             or parsed.fragment
         ):
             raise ValueError("reviewer endpoint must be an explicit loopback Ollama URL")
-        if model not in APPROVED_MODELS or not isinstance(model_digest, str) or not model_digest:
+        if (
+            model not in APPROVED_MODELS | PILOT_REVIEWER_MODELS
+            or not isinstance(model_digest, str)
+            or not model_digest
+        ):
             raise ValueError("reviewer model must be approved and bound to an inventory digest")
         if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not 0 < timeout <= 120:
             raise ValueError("invalid reviewer timeout")

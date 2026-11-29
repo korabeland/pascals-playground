@@ -24,6 +24,12 @@ def encode(value):
 
 NIGHT_ATTEMPTS = 3  # D12, 2026-11-05: "Approve, several nightly".
 COMPARISON_REVIEWER_TAGS = {"qwen3.6:35b", "qwen3.8:27b-dflash2-nvfp4-64k"}
+LIVE_MODES = (
+    "staged-pascal-mock-only",
+    "hermes-night-live",
+    "ollama-calibration-night-live",
+    "pilot-night-live",
+)
 
 
 def inputs_key(spec):
@@ -33,6 +39,8 @@ def inputs_key(spec):
         values.pop(key)
     for key in ("window_start", "window_end"):
         values.pop(key)
+    if values["review"] is not None and values["review"]["repair_rounds"] is None:
+        values["review"].pop("repair_rounds")  # Keeps pre-pilot keys unchanged.
     return digest(values)
 
 
@@ -49,25 +57,40 @@ def builder_request_key(spec):
 
 
 def comparison_arm_identity(review):
-    if review is None or review.arm not in ("full", "solo"):
+    """The arm and reviewer identity one comparison sample belongs to.
+
+    Accepts a Review or a recorded review section. Pilot arms are named apart
+    from the open-ended P4R arms, so the two samples never share a slot.
+    """
+    if review is None:
         return None
-    if review.arm == "solo":
-        models = review.comparison_reviewer_models
-        profile = review.comparison_reviewer_profile_hash
+    data = review if isinstance(review, dict) else asdict(review)
+    arm = data.get("arm")
+    if arm not in ("full", "solo", "single"):
+        return None
+    if arm in ("solo", "single"):
+        models = data.get("comparison_reviewer_models") or ()
+        profile = data.get("comparison_reviewer_profile_hash")
     else:
-        models = review.reviewer_models
-        profile = review.reviewer_profile_hash
-    return review.arm, tuple(tuple(model) for model in models), profile
+        models = data.get("reviewer_models") or ()
+        profile = data.get("reviewer_profile_hash")
+    if data.get("repair_rounds") is not None:
+        arm = "pilot-" + arm
+    return arm, tuple(tuple(model) for model in models), profile
 
 
 def recorded_seed(settings):
     return next((value for name, value in settings if name == "seed"), None)
 
 
+def is_comparison_sample(arm, mode):
+    """Solo baselines, full-process attempts and every diagnostician pilot arm."""
+    return arm == "solo" or (arm == "full" and mode == "full") or mode == "pilot"
+
+
 def _record_is_comparison_sample(record):
     review = record.get("review") or {}
-    arm = review.get("arm")
-    return arm == "solo" or (arm == "full" and review.get("mode", {}).get("mode") == "full")
+    return is_comparison_sample(review.get("arm"), review.get("mode", {}).get("mode"))
 
 
 def review_start(spec):
@@ -78,6 +101,7 @@ def review_start(spec):
         "reviewer_models": review.reviewer_models,
         "comparison_reviewer_profile_hash": review.comparison_reviewer_profile_hash,
         "comparison_reviewer_models": review.comparison_reviewer_models,
+        "repair_rounds": review.repair_rounds,
         "allowances": {
             "builder": {"limit": review.builder_requests, "used": 0},
             "reviewer": {"limit": review.reviewer_requests, "used": 0},
@@ -276,8 +300,8 @@ class Records:
                 )
 
             comparison_complete = sample_complete(sample_base, reviewer_identity)
-            is_comparison_sample = spec.review is not None and (
-                spec.review.arm == "solo" or actual_review_mode == "full"
+            comparison_sample = spec.review is not None and is_comparison_sample(
+                spec.review.arm, actual_review_mode
             )
             failed_retries = []
             for record in terminal_records:
@@ -285,11 +309,8 @@ class Records:
                     record["log"]
                 ):
                     raise Stop("upstream_release_unproven", "setup_failure")
-                review_data = record.get("review") or {}
                 record_key = cohort_key(record)
-                comparison_arm = review_data.get("arm") == "solo" or (
-                    review_data.get("arm") == "full" and review_data.get("mode", {}).get("mode") == "full"
-                )
+                comparison_arm = _record_is_comparison_sample(record)
                 if (
                     record["identity"]["rung"] == spec.rung
                     and record["outcome"]["counts_as_failure"]
@@ -304,7 +325,7 @@ class Records:
                     failures += 1
                 if (
                     spec.mode == "night"
-                    and not is_comparison_sample
+                    and not comparison_sample
                     and record["identity"]["rung"] == spec.rung
                     and record["outcome"]["status"] == "failed"
                     and not _record_is_comparison_sample(record)
@@ -315,7 +336,7 @@ class Records:
                 previous_errors = previous["brief_and_inputs"].get("previous_errors", [])
                 if not spec.previous_errors or list(spec.previous_errors) == previous_errors:
                     raise Stop("retry_correction_required", "setup_failure")
-            if spec.rung > 0 and failures >= 3 and (comparison_complete or not is_comparison_sample):
+            if spec.rung > 0 and failures >= 3 and (comparison_complete or not comparison_sample):
                 raise Stop("rung_paused", "setup_failure")
             if spec.mode == "day":
                 keys = ["approval:" + spec.approval.reference]
@@ -342,19 +363,31 @@ class Records:
         within a night (R19); arms and recorded seeds are part of those inputs.
         Review arms that would open with the same builder request are refused
         here too, as a setup failure, instead of failing mid-attempt.
+
+        Live builder time is one P5 attempt a night, or one diagnostician
+        pilot task a night: its three arms, one attempt each, never mixed with
+        a P5 attempt or with another pilot task.
         """
         night = night_key(now)
         rows = db.execute(
             "SELECT key,id FROM reservations WHERE key LIKE ?", ("night:" + night + "%",)
         ).fetchall()
-        live_p5 = transport_mode == "hermes-night-live"
-        prior_live = any(
-            json.loads(value).get("kind") == "network_policy"
-            and json.loads(value).get("data", {}).get("mode") == "hermes-night-live"
-            for _, attempt_id in rows
-            for (value,) in db.execute("SELECT event FROM events WHERE id=?", (attempt_id,))
-        )
-        if live_p5 and prior_live:
+        task = task_identity(spec.brief, spec.parent_bundle_hash)
+        prior_modes = {}
+        for _, attempt_id in rows:
+            for (value,) in db.execute("SELECT event FROM events WHERE id=?", (attempt_id,)):
+                event = json.loads(value)
+                if event.get("kind") == "network_policy" and event.get("data", {}).get("mode"):
+                    prior_modes[attempt_id] = event["data"]["mode"]
+        prior_p5 = "hermes-night-live" in prior_modes.values()
+        prior_pilot_tasks = set()
+        for attempt_id, prior_mode in prior_modes.items():
+            if prior_mode == "pilot-night-live":
+                (start,) = db.execute("SELECT start FROM attempts WHERE id=?", (attempt_id,)).fetchone()
+                prior_pilot_tasks.add(json.loads(start)["brief_and_inputs"].get("task_identity"))
+        if transport_mode == "hermes-night-live" and (prior_p5 or prior_pilot_tasks):
+            raise Stop("night_used", "setup_failure")
+        if transport_mode == "pilot-night-live" and (prior_p5 or prior_pilot_tasks - {task}):
             raise Stop("night_used", "setup_failure")
         if len(rows) >= NIGHT_ATTEMPTS:
             raise Stop("night_used", "setup_failure")
@@ -369,13 +402,12 @@ class Records:
         if any(self._supervised(attempt_id) for attempt_id in others):
             raise Stop("attempt_active", "setup_failure")
         repeat, opening = inputs_key(spec), builder_request_key(spec)
-        is_comparison_sample = spec.review is not None and (
-            spec.review.arm == "solo" or (spec.review.arm == "full" and actual_review_mode == "full")
+        comparison_sample = spec.review is not None and is_comparison_sample(
+            spec.review.arm, actual_review_mode
         )
-        arm_identity = comparison_arm_identity(spec.review) if is_comparison_sample else None
-        task = task_identity(spec.brief, spec.parent_bundle_hash)
+        arm_identity = comparison_arm_identity(spec.review) if comparison_sample else None
         seed = recorded_seed(spec.effective_settings)
-        if is_comparison_sample and (seed is None or seed == ""):
+        if comparison_sample and (seed is None or seed == ""):
             raise Stop("comparison_seed_required", "setup_failure")
         for attempt_id in used:
             start, terminal = db.execute(
@@ -389,27 +421,8 @@ class Records:
                         earlier_record["review"]["mode"] = event["data"]
             earlier = earlier_record["brief_and_inputs"]
             earlier_review = earlier_record.get("review") or {}
-            earlier_is_comparison = earlier_review.get("arm") == "solo" or (
-                earlier_review.get("arm") == "full" and earlier_review.get("mode", {}).get("mode") == "full"
-            )
-            earlier_arm_identity = (
-                (
-                    earlier_review.get("arm"),
-                    tuple(
-                        tuple(model)
-                        for model in (
-                            earlier_review.get("comparison_reviewer_models") or ()
-                            if earlier_review.get("arm") == "solo"
-                            else earlier_review.get("reviewer_models") or ()
-                        )
-                    ),
-                    earlier_review.get("comparison_reviewer_profile_hash")
-                    if earlier_review.get("arm") == "solo"
-                    else earlier_review.get("reviewer_profile_hash"),
-                )
-                if earlier_review.get("arm") in ("full", "solo")
-                else None
-            )
+            earlier_is_comparison = _record_is_comparison_sample(earlier_record)
+            earlier_arm_identity = comparison_arm_identity(earlier_review or None)
             if (
                 arm_identity is not None
                 and earlier_arm_identity == arm_identity
@@ -493,13 +506,7 @@ class Records:
                 for (value,) in db.execute("SELECT event FROM events WHERE id=? ORDER BY seq", (attempt_id,))
             ]
             staged = any(
-                event["kind"] == "network_policy"
-                and event["data"].get("mode")
-                in (
-                    "staged-pascal-mock-only",
-                    "hermes-night-live",
-                    "ollama-calibration-night-live",
-                )
+                event["kind"] == "network_policy" and event["data"].get("mode") in LIVE_MODES
                 for event in events
             )
             requested = any(event["kind"] == "request" for event in events)
@@ -558,6 +565,8 @@ class Records:
                 record["review"]["rounds"].append(data)
             elif kind == "review_note" and record.get("review") and record["review"]["rounds"]:
                 record["review"]["rounds"][-1]["reviewer"] = data
+            elif kind == "review_swap" and record.get("review") and record["review"]["rounds"]:
+                record["review"]["rounds"][-1]["swap"] = data
             elif kind == "review_calibration" and record.get("review"):
                 record["review"]["calibration"] = data
             elif kind == "review_mode" and record.get("review"):
@@ -573,7 +582,7 @@ class Records:
             elif kind == "network_policy":
                 if "mode" in data:
                     record["local_only_proof"]["mode"] = data["mode"]
-                if data.get("mode") == "hermes-night-live":
+                if data.get("mode") in ("hermes-night-live", "pilot-night-live"):
                     record["resources"]["builder_peak_gib"] = data["builder_peak_gib"]
                 record["local_only_proof"]["network_log"].append(data)
             elif kind == "tool_started":
@@ -721,6 +730,9 @@ class Records:
 
     def review_mode(self, spec, records=None, checker_version=None):
         review = spec.review
+        if review is not None and review.repair_rounds is not None:
+            # The diagnostician pilot: unscored, its own cohorts, no fallback.
+            return "pilot"
         if review is None or review.arm != "full":
             return review.arm if review else "fixed"
         from .scoring import score
@@ -764,11 +776,7 @@ class Records:
             try:
                 with self.claim(attempt_id):
                     record = self.read(attempt_id)
-                    staged = record["local_only_proof"]["mode"] in (
-                        "staged-pascal-mock-only",
-                        "hermes-night-live",
-                        "ollama-calibration-night-live",
-                    )
+                    staged = record["local_only_proof"]["mode"] in LIVE_MODES
                     unproven = (
                         staged
                         and record["resources"]["requests"] > 0

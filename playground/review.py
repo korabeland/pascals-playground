@@ -579,11 +579,15 @@ class BuilderOnlyLoop:
         # Requested reads first, then the files it wrote last; the rest on request.
         entries = [("read: " + p, c) for p, c in reads.items()]
         entries += [(name, state.files[name]) for name in state.working_set if name not in reads]
+        seed = next((value for name, value in spec.effective_settings if name == "seed"), None)
+        header = f"PLAYGROUND BUILDER PACK v1 round {round_no} step {step}"
+        if seed is not None:
+            header += f"\nAttempt seed: {seed}"
         return fit(
             required,
             "Requested reads and working files",
             entries,
-            header=f"PLAYGROUND BUILDER PACK v1 round {round_no} step {step}",
+            header=header,
         )
 
 

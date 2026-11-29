@@ -417,16 +417,21 @@ class OllamaControl:
         # The supervisor closes the request by killing the owned process group.
         return None
 
-    def finish(self, *, local_complete, started, signal_known=True):
-        upstream = local_complete and self.pending <= self.completed
+    def finish(self, *, local_complete, started, signal_known=True, released=None):
+        evidence = self.completed if released is None else released
+        upstream = local_complete and self.pending <= evidence
         elapsed = time.monotonic() - started
         return {
             "request_ids": sorted(self.pending),
             "local_complete": local_complete,
             "upstream_released": upstream,
-            "server_release_evidence": "complete HTTP response"
-            if upstream
-            else "not proven by client disconnect",
+            "server_release_evidence": (
+                "confirmed reviewer unload"
+                if released is not None and upstream
+                else "complete HTTP response"
+                if upstream
+                else "not proven by client disconnect"
+            ),
             "seconds": elapsed,
             "signal_time_known": signal_known,
             "target_met": local_complete and upstream and signal_known and elapsed <= 2,
@@ -439,9 +444,18 @@ class PilotControl:
     def __init__(self, gateway):
         self.hermes = HermesControl(gateway)
         self.reviewer = OllamaControl()
+        self.pending_reviewer_swaps = []
+        self.reviewer_unloaded = set()
 
     def register(self, request_id, role="builder"):
         (self.reviewer if role == "reviewer" else self.hermes).register(request_id)
+        if role == "reviewer":
+            self.pending_reviewer_swaps.append(request_id)
+
+    def review_swap(self, entry):
+        if self.pending_reviewer_swaps and entry.get("reviewer_unload_seconds") is not None:
+            request_id = self.pending_reviewer_swaps.pop(0)
+            self.reviewer_unloaded.add(request_id)
 
     def register_run(self, request_id, run_id):
         self.hermes.register_run(request_id, run_id)
@@ -458,7 +472,10 @@ class PilotControl:
             local_complete=local_complete, started=started, signal_known=signal_known
         )
         reviewer = self.reviewer.finish(
-            local_complete=local_complete, started=started, signal_known=signal_known
+            local_complete=local_complete,
+            started=started,
+            signal_known=signal_known,
+            released=self.reviewer_unloaded,
         )
         return {
             "request_ids": sorted(set(builder["request_ids"]) | set(reviewer["request_ids"])),
@@ -719,6 +736,8 @@ def run_attempt(spec: Spec, actions, services: Services, records: Records):
                     control.register_run(data[1]["request_id"], data[1]["run_id"])
                 if hermes_live and data[0] == "reply":
                     control.completed(data[1]["request_id"])
+                if pilot_live and data[0] == "review_swap":
+                    control.review_swap(data[1])
                 if pilot_live and data[0] == "reply":
                     control.completed(data[1]["request_id"], data[1])
                 if ollama_reviewer and data[0] == "request":

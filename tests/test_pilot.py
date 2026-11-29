@@ -15,7 +15,7 @@ from playground.fakes import FakeClock, FakeFileChecker, FakeGateway, FakeHost, 
 from playground.gates import EASTERN, Stop
 from playground.records import Records
 from playground.review import ReviewLoop
-from playground.runner import Services, run_attempt
+from playground.runner import PilotControl, Services, run_attempt
 from playground.scoring import score, task_identity
 
 REPO = Path(__file__).resolve().parents[1]
@@ -96,6 +96,7 @@ def pilot_rig(tmp_path):
         reviewer_modes=("instant",),
         limits=None,
         attempt_id="pilot-1",
+        seed=None,
     ):
         spec = Spec(
             attempt_id,
@@ -109,7 +110,7 @@ def pilot_rig(tmp_path):
             NOW,
             NOW + timedelta(hours=3),
             limits or Limits(requests=9, tool_calls=200, reply_tokens=4096, elapsed_seconds=1200),
-            effective_settings=(("seed", attempt_id + "-seed"),),
+            effective_settings=(("seed", seed or attempt_id + "-seed"),),
             review=pilot_review(arm),
         )
         spec = replace(spec, approval=Approval("approve-" + attempt_id, NOW, "captain", spec.binding()))
@@ -150,6 +151,34 @@ def test_pilot_single__passing_first_draft__passes(pilot_rig):
     record = pilot_rig(arm="single", builder=lambda p, i: write(dict(PAGE, **{"scene.js": "draw() pointer"})))
     assert record["outcome"]["status"] == "passed"
     assert len(record["review"]["rounds"]) == 1
+
+
+def test_pilot_builder_prompts__different_seeds_reach_the_first_request(pilot_rig):
+    first = pilot_rig(attempt_id="seed-one", seed="one")
+    second = pilot_rig(attempt_id="seed-two", seed="two")
+    first_prompt = prompts(first, "builder")[0]
+    second_prompt = prompts(second, "builder")[0]
+    assert "Attempt seed: one" in first_prompt
+    assert "Attempt seed: two" in second_prompt
+    assert first_prompt != second_prompt
+
+
+def test_runner_pilot_cleanup__reviewer_unload_is_required_after_http_reply():
+    control = PilotControl(FakeGateway(FakeClock(NOW), "builder", BUILDER))
+    control.register("review-1", "reviewer")
+    control.completed("review-1", {"transport_complete": True})
+    result = control.finish(local_complete=True, started=0)
+    assert result["upstream_released"] is False
+    assert result["reviewer"]["server_release_evidence"] == "not proven by client disconnect"
+
+
+def test_runner_pilot_cleanup__confirmed_unload_covers_reviewer_timeout():
+    control = PilotControl(FakeGateway(FakeClock(NOW), "builder", BUILDER))
+    control.register("review-1", "reviewer")
+    control.review_swap({"reviewer_unload_seconds": 1.0})
+    result = control.finish(local_complete=True, started=0)
+    assert result["upstream_released"] is True
+    assert result["reviewer"]["server_release_evidence"] == "confirmed reviewer unload"
 
 
 def test_pilot_solo__one_repair_round_from_raw_checker_report(pilot_rig):

@@ -126,11 +126,7 @@ class Attempt:
             if swap is None:
                 raise Stop("reviewer_residency_unproven", "setup_failure")
             started = self.services.clock.monotonic()
-            budget = (
-                spec.limits.elapsed_seconds
-                - CLEANUP_SECONDS
-                - (started - self.guard.started)
-            )
+            budget = spec.limits.elapsed_seconds - CLEANUP_SECONDS - (started - self.guard.started)
             if budget <= 0:
                 raise Stop("elapsed_limit")
             try:

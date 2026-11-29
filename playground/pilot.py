@@ -303,7 +303,6 @@ def run_arm(args, env, records):
             "not_admitted" if reason else "setup_error", error=reason or f"{type(exc).__name__}: {exc}"
         )
     workspace = records.root / "pilot-pages" / attempt_id
-    full = args.arm == "full"
     services = Services(
         env.clock,
         PriorityHost(tenant, activity),

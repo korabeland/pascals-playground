@@ -40,7 +40,14 @@ long prompts, peaked at about 42.2 GB of 48 GB. The lowest free memory was 12%
 and swap grew by 3.8 GB. That is not safe headroom, so the full arm swaps them
 each round.
 
-Around each reviewer request:
+Before every builder request in all three arms, the pilot checks that Ollama
+does not have the 9B reviewer loaded. If needed, it unloads the reviewer and
+confirms its absence before dispatching the builder request. This requires the
+local Ollama endpoint even for `single` and `solo`; those arms still send no
+reviewer request. Each check's elapsed time is recorded as a
+`reviewer_residency` event and included in `swap_seconds`.
+
+Around each reviewer request in the `full` arm:
 
 1. Ollama's loaded-model list (`/api/ps`) must show the builder. Hermes serves
    it through this Ollama; if Ollama does not hold it, the builder may be
@@ -58,10 +65,12 @@ clock. The round entry's `swap` section records `builder_unload_seconds`,
 `reviewer_unload_seconds`, `builder_reload_seconds` and `total_seconds`.
 
 A step that cannot be confirmed ends the attempt as a setup failure. It never
-goes on with both models possibly loaded. The reasons are
-`builder_residency_unproven`, `builder_unload_unconfirmed`,
-`builder_unload_failed`, `reviewer_unload_unconfirmed`,
-`reviewer_unload_failed` and `builder_reload_failed`.
+goes on with both models possibly loaded. Failure to confirm reviewer absence
+before a builder request also ends the attempt as a setup failure. The reasons
+are `builder_residency_unproven`, `reviewer_residency_unproven`,
+`builder_unload_unconfirmed`, `builder_unload_failed`,
+`reviewer_unload_unconfirmed`, `reviewer_unload_failed` and
+`builder_reload_failed`.
 
 The swap pulls nothing and changes no Ollama setting. A captain arrival or
 another hard stop during the reviewer request ends the attempt without
@@ -143,7 +152,7 @@ with one block per arm:
 | `final_passes`, `final_pass_rate` | all passes, first draft or repair |
 | `newly_broken_checks`, `repair_rounds_with_new_breaks` | checks that passed in the first draft and failed after the repair |
 | `seconds_per_pass` | the decided attempts' seconds divided by their passes |
-| `swap_seconds` | time spent checking reviewer absence before builder calls, plus unload and reload steps around reviewer calls |
+| `swap_seconds` | time spent checking reviewer absence before builder calls, plus builder and reviewer unloads and the builder reload around reviewer calls |
 | `setup_failures`, `operational_aborts` | counted, but kept out of every rate |
 
 The single arm has no repair round, so its first-repair pass rate is zero by

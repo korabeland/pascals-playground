@@ -30,8 +30,10 @@ active. After any failed attempt at a
 rung, a night retry of that rung needs non-empty `previous_errors` that differ
 from the last failed attempt, whether that attempt ran by day or night. P4R
 comparison samples instead allow one attempt per arm and task each night, with
-no retry inside the sample; see [review-p4r.md](review-p4r.md). Repeating the
-same inputs is refused. A Nightshift retry cannot bypass the reservation.
+no retry inside the sample; see [review-p4r.md](review-p4r.md). The
+diagnostician pilot's three arms follow the same rule, and a night holds one
+pilot task or one P5 attempt; see [diagnostician-pilot.md](diagnostician-pilot.md).
+Repeating the same inputs is refused. A Nightshift retry cannot bypass the reservation.
 
 The tenant defaults to a read-only schedule reader that runs
 `python3 -m nightshift.occupancy` in the explicitly configured

@@ -270,11 +270,15 @@ class Tenant:
         calibration = review is not None and review.arm == "calibration"
         if calibration and len(review.reviewer_models) != 1:
             raise ValueError("each reviewer calibration job must declare exactly one reviewer model")
-        models = (
-            [tag for tag, _ in review.reviewer_models]
-            if calibration
-            else [tag for tag, _ in self.spec.models]
-        )
+        pilot = review is not None and review.repair_rounds is not None
+        if calibration:
+            models = [tag for tag, _ in review.reviewer_models]
+        else:
+            # A pilot full arm uses the builder and its reviewer, one at a time;
+            # the declared peak covers the larger of the two.
+            models = [tag for tag, _ in self.spec.models]
+            if pilot and review.arm == "full":
+                models += [tag for tag, _ in review.reviewer_models]
         job = {
             "project": "pascals-playground",
             "id": self.spec.attempt_id,
@@ -288,17 +292,23 @@ class Tenant:
             "grace_s": 2,
         }
         validated = self.rules.validate({"job": job}, self.spec.attempt_id, ceiling)
-        route = "reviewer-calibration" if calibration else "build-only"
+        route = "reviewer-calibration" if calibration else "diagnostician-pilot" if pilot else "build-only"
         reference = f"nightshift-{route}:{self.night}:{self.spec.binding()}"
         admitted = replace(self.spec, admission_reference=reference)
         self.admitted_binding = admitted.binding()
         return admitted, {"job": validated}
 
     def admits_live(self, spec):
-        """True only for the exact rung-zero build or reviewer attempt prepared."""
+        """True only for the exact rung-zero build, reviewer or pilot attempt prepared."""
         review = spec.review
-        supported = review is None or (
-            review.arm == "calibration" and review.builder_requests == 0 and len(review.reviewer_models) == 1
+        supported = (
+            review is None
+            or (
+                review.arm == "calibration"
+                and review.builder_requests == 0
+                and len(review.reviewer_models) == 1
+            )
+            or (review.repair_rounds is not None and review.arm in ("single", "solo", "full"))
         )
         return bool(
             self.admitted_binding

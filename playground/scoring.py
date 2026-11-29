@@ -77,13 +77,13 @@ def cohort_key_for_spec(spec, checker, review_mode, arm=None):
     arm = arm or (review.arm if review else "fixed")
     if review is None:
         reviewer_models, reviewer_profile = (), None
-    elif review.arm == "solo":
+    elif review.arm in ("solo", "single"):
         reviewer_models = review.comparison_reviewer_models
         reviewer_profile = review.comparison_reviewer_profile_hash
     else:
         reviewer_models = review.reviewer_models
         reviewer_profile = review.reviewer_profile_hash
-    if arm not in ("full", "solo"):
+    if arm not in ("full", "solo", "single"):
         reviewer_models, reviewer_profile = (), None
     return _cohort_key(
         rung=spec.rung,
@@ -169,6 +169,89 @@ def _calibrations(records):
                 "automatic_passed": data["passed"],
             }
     return latest
+
+
+PILOT_ARMS = ("single", "solo", "full")
+SWAP_FIELDS = ("builder_unload_seconds", "reviewer_unload_seconds", "builder_reload_seconds")
+
+
+def _pilot_arm(records):
+    """First-repair pass rate and its companions for one pilot arm.
+
+    A repair attempt is a decided attempt whose first draft reached the
+    checker and failed it. First drafts that pass count separately and are
+    never repair attempts. Aborts and setup failures stay out of every rate.
+    """
+    decided = [r for r in records if r["outcome"]["status"] in ("passed", "failed")]
+    first_draft_passes = repair_attempts = first_repair_passes = unchecked = 0
+    broken_rounds = broken_checks = 0
+    swap_seconds = 0.0
+    for record in records:
+        for entry in (record.get("review") or {}).get("rounds", []):
+            swap = entry.get("swap") or {}
+            swap_seconds += sum(swap.get(name) or 0 for name in SWAP_FIELDS)
+    for record in decided:
+        rounds = (record.get("review") or {}).get("rounds", [])
+        if not rounds:
+            unchecked += 1
+            continue
+        if not rounds[0]["failed"]:
+            first_draft_passes += 1
+            continue
+        repair_attempts += 1
+        if len(rounds) > 1:
+            if not rounds[1]["failed"] and record["outcome"]["status"] == "passed":
+                first_repair_passes += 1
+            if rounds[1].get("broke"):
+                broken_rounds += 1
+                broken_checks += len(rounds[1]["broke"])
+    passed = sum(r["outcome"]["status"] == "passed" for r in decided)
+    seconds = sum(r["resources"].get("elapsed_seconds") or 0 for r in decided)
+    statuses = [r["outcome"]["status"] for r in records]
+    return {
+        "attempts": len(records),
+        "decided": len(decided),
+        "operational_aborts": statuses.count("operational_abort"),
+        "setup_failures": statuses.count("setup_failure"),
+        "tasks": len({r["brief_and_inputs"].get("task_identity") for r in records}),
+        "first_draft_passes": first_draft_passes,
+        "first_draft_unchecked": unchecked,
+        "repair_attempts": repair_attempts,
+        "first_repair_passes": first_repair_passes,
+        "first_repair_pass_rate": first_repair_passes / repair_attempts if repair_attempts else None,
+        "final_passes": passed,
+        "final_pass_rate": passed / len(decided) if decided else None,
+        "repair_rounds_with_new_breaks": broken_rounds,
+        "newly_broken_checks": broken_checks,
+        "decided_seconds": seconds,
+        "seconds_per_pass": seconds / passed if passed else None,
+        "swap_seconds": swap_seconds,
+        "attempt_ids": [r["identity"]["attempt_id"] for r in records],
+    }
+
+
+def pilot(records):
+    """The diagnostician pilot: three arms per builder, reviewer and checker, across tasks."""
+    groups = {}
+    for record in records:
+        review = record.get("review") or {}
+        if review.get("mode", {}).get("mode") != "pilot" or review.get("arm") not in PILOT_ARMS:
+            continue
+        key = {
+            name: value
+            for name, value in cohort_key(record).items()
+            if name not in ("arm", "task_identity", "review_mode")
+        }
+        group = groups.setdefault(digest(key), (key, {arm: [] for arm in PILOT_ARMS}))
+        group[1][review["arm"]].append(record)
+    return [
+        {
+            **key,
+            "measure": "first_repair_pass_rate",
+            "arms": {arm: _pilot_arm(items) for arm, items in arms.items()},
+        }
+        for key, arms in groups.values()
+    ]
 
 
 def score(records, calibration_signoffs=()):
@@ -290,4 +373,5 @@ def score(records, calibration_signoffs=()):
             for k, v in calibrations.items()
         ],
         "reviewer_models": bar,
+        "pilot": pilot(terminal),
     }

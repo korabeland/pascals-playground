@@ -5,8 +5,9 @@ deterministic checker remains the only pass/fail gate; the visual checker stays
 deferred. The review process is due diligence and an attempt to raise the success
 rate, not a lesser result. The review loop is tested with fake builder and
 reviewer models. The separate Ollama client is limited to an admitted,
-reviewer-only calibration night. It does not enable live review in full or solo
-arms. No live Ollama request or calibration night has been run.
+reviewer-only calibration night and the diagnostician pilot's full arm. It does
+not enable live open-ended review in full or solo arms. No live Ollama request,
+calibration night or pilot night has been run.
 
 ## Arms
 
@@ -18,6 +19,9 @@ arm cannot run another.
   baselines are unscored comparisons and never spend a rung failure. Solo is also
   the fallback if the success bar is missed.
 - `calibration`: reviewer only, on rung 0, unscored. See below.
+- `single`: the builder's first draft, checked once. It exists only for the
+  diagnostician pilot, which also caps `solo` and `full` at one repair round.
+  See [diagnostician-pilot.md](diagnostician-pilot.md).
 
 The reviewer is named by its resolved model tags and digests and a reviewer
 profile hash. The planned reviewers are the same 35B in a fresh conversation and
@@ -40,7 +44,8 @@ identity change during an attempt is configuration drift.
    instead.
 
 An attempt ends only on a checker pass, a hard limit, or the stuck rule: the same
-failing check three rounds running with no change in its measured evidence. The
+failing check three rounds running with no change in its measured evidence. A
+pilot attempt also ends when its bound round limit is spent. The
 runner never reads the reviewer's words for control, so the reviewer cannot end
 an attempt, pass it or extend a limit. A reviewer timeout, cut-off or bad reply
 loses that round's note only; the request is cancelled and the attempt continues.

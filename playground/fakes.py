@@ -120,6 +120,49 @@ class FakeGateway:
         return True
 
 
+class FakeSwap:
+    """Scripted model turns for pilot loop tests. It loads and unloads nothing.
+
+    seconds maps a step to the fake seconds it takes; fail names a step that
+    raises its setup failure. log records the call order, and resident names
+    the fake models held, so fake builders and reviewers can check their turn.
+    """
+
+    transport = "fake"
+
+    def __init__(self, clock, *, seconds=None, fail=None, log=None):
+        self.clock, self.seconds, self.fail = clock, seconds or {}, fail
+        self.log = [] if log is None else log
+        self.budgets = []
+        self.resident = {"builder"}
+
+    def _step(self, name, field, reason, budget):
+        from .gates import Stop
+
+        self.log.append(name)
+        self.budgets.append(budget)
+        if self.fail == name:
+            raise Stop(reason, "setup_failure")
+        spent = self.seconds.get(name, 1.0)
+        self.clock.sleep(spent)
+        return {field: spent}
+
+    def release_builder(self, budget):
+        result = self._step("release_builder", "builder_unload_seconds", "builder_unload_unconfirmed", budget)
+        self.resident.discard("builder")
+        return {"builder_resident_before_unload": True, **result}
+
+    def confirm_reviewer_released(self, budget):
+        return self._step(
+            "confirm_reviewer_released", "reviewer_unload_seconds", "reviewer_unload_unconfirmed", budget
+        )
+
+    def reload_builder(self, budget):
+        result = self._step("reload_builder", "builder_reload_seconds", "builder_reload_failed", budget)
+        self.resident.add("builder")
+        return result
+
+
 class FakeTools:
     def __init__(self, clock, *, stall=False, setup=True, cancel_delay=0):
         self.clock, self.stall, self.available = clock, stall, setup

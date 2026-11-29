@@ -1,0 +1,638 @@
+"""The pilot's live boundaries, against stand-ins only.
+
+A fake Hermes Runs API serves the builder through a fake Ollama, and both share
+one loaded-model list, so a test can see two models loaded at once. Fake
+Nightshift admission, a fake page checker and a fixed night clock replace the
+rest. No real Hermes, Ollama, model, browser or Nightshift call is made.
+"""
+
+from __future__ import annotations
+
+import functools
+import json
+import multiprocessing
+import os
+import shlex
+import stat
+import threading
+import time
+import tomllib
+from dataclasses import replace
+from datetime import datetime, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from playground.__main__ import main as cli
+from playground.__main__ import parser
+from playground.contracts import Priority, Reading
+from playground.fakes import FakeFileChecker, FakeTools
+from playground.gates import EASTERN, Stop
+from playground.live_host import LiveClock
+from playground.model_swap import ModelSwap
+from playground.nightshift import OWNERS, ScheduleState
+from playground.pascal.activity import Activity, Monitor, PriorityHost
+from playground.pascal.builders import select_builder_profile
+from playground.pascal.gateway import HermesGateway
+from playground.pascal.profile import Profile
+from playground.pilot import ARM_SECONDS, JOB_CAP_MINUTES, Environment, arm_spec
+from playground.records import Records
+from playground.reviewer_ollama import OllamaReviewer
+from playground.transport import policy
+
+REPO = Path(__file__).resolve().parents[1]
+PROFILE = REPO / "tests/fixtures/pascal-profile"
+BUILDER = "qwen3.8:27b-dflash2-nvfp4-64k"
+REVIEWER = "qwen3.5:9b-nvfp4-64k"
+VERSION = "0.40.16"
+REFERENCE = "captain: yes (untrained three-arm diagnostician pilot; swap each round)"
+PAGE = {"index.html": "<html></html>", "style.css": "body{}", "scene.js": "draw()"}
+RULES = {
+    "C1.files": lambda files: all(name in files for name in PAGE),
+    "C6.mouse": lambda files: "pointer" in files.get("scene.js", ""),
+}
+COACH = "DIAGNOSIS: The page ignores the mouse.\nNEXT STEP: Add a pointer handler that moves the scene.\n"
+
+
+class Lab:
+    """Shared state of the fake Ollama and the fake Hermes that serves through it."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.resident = set()
+        self.overlap = []
+        self.chats = []
+        self.generates = []
+        self.runs = {}
+        self.version = VERSION
+        self.ignore_unload = False
+        self.linger_reviewer = False
+        self.unload_on_run_end = False
+
+    def load(self, model):
+        with self.lock:
+            self.resident.add(model)
+            if len(self.resident) > 1:
+                self.overlap.append(sorted(self.resident))
+
+    def builder_reply(self, prompt):
+        files = dict(PAGE)
+        if "Next step: Add a pointer" in prompt or "failed checks: C6.mouse" in prompt:
+            files["scene.js"] = "draw() pointer"
+        return json.dumps({"write": files})
+
+
+def handler(lab, kind):
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, *_):
+            pass
+
+        def send(self, value, code=200):
+            data = json.dumps(value).encode()
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def body(self):
+            return json.loads(self.rfile.read(int(self.headers.get("Content-Length", "0"))) or b"{}")
+
+        def do_GET(self):
+            if kind == "ollama":
+                if self.path == "/api/version":
+                    return self.send({"version": lab.version})
+                if self.path == "/api/tags":
+                    return self.send(
+                        {
+                            "models": [
+                                {"name": BUILDER, "digest": "b" * 64},
+                                {"name": REVIEWER, "digest": "9" * 64},
+                            ]
+                        }
+                    )
+                if self.path == "/api/ps":
+                    with lab.lock:
+                        return self.send({"models": [{"name": m, "model": m} for m in sorted(lab.resident)]})
+                return self.send({"error": "not found"}, 404)
+            assert self.headers.get("Authorization") == "Bearer fake-key"
+            prefix = "/p/playground/v1"
+            if self.path == prefix + "/capabilities":
+                return self.send(
+                    {
+                        "platform": "hermes-agent",
+                        "features": {"run_submission": True, "run_status": True, "run_stop": True},
+                    }
+                )
+            if self.path == prefix + "/toolsets":
+                return self.send({"data": [{"enabled": False, "tools": []}]})
+            if self.path == prefix + "/skills":
+                return self.send({"data": [{"name": "playground-safety"}]})
+            if self.path.startswith(prefix + "/runs/"):
+                with lab.lock:
+                    run = lab.runs.get(self.path.rsplit("/", 1)[1])
+                return self.send(run) if run else self.send({"error": "not found"}, 404)
+            return self.send({"error": "not found"}, 404)
+
+        def do_POST(self):
+            payload = self.body()
+            if kind == "ollama":
+                if self.path == "/api/generate":
+                    lab.generates.append(payload)
+                    model = payload["model"]
+                    if payload.get("keep_alive") == 0:
+                        if not lab.ignore_unload:
+                            with lab.lock:
+                                lab.resident.discard(model)
+                        return self.send({"model": model, "done": True, "done_reason": "unload"})
+                    lab.load(model)
+                    return self.send({"model": model, "done": True, "done_reason": "load"})
+                if self.path == "/api/chat":
+                    lab.chats.append(payload)
+                    lab.load(payload["model"])
+                    reply = {
+                        "model": payload["model"],
+                        "message": {"role": "assistant", "content": COACH},
+                        "done": True,
+                        "done_reason": "stop",
+                        "eval_count": 20,
+                    }
+                    if payload.get("keep_alive") == 0 and not lab.linger_reviewer:
+                        with lab.lock:
+                            lab.resident.discard(payload["model"])
+                    return self.send(reply)
+                return self.send({"error": "not found"}, 404)
+            assert self.headers.get("Authorization") == "Bearer fake-key"
+            prefix = "/p/playground/v1"
+            if self.path == prefix + "/runs":
+                # Hermes serves the builder through the same Ollama.
+                lab.load(payload["model"])
+                with lab.lock:
+                    run_id = f"run_{len(lab.runs) + 1}"
+                    lab.runs[run_id] = {
+                        "run_id": run_id,
+                        "status": "completed",
+                        "output": lab.builder_reply(payload["input"]),
+                        "usage": {"output_tokens": 40},
+                        "runtime": {"provider": payload["provider"], "model": payload["model"]},
+                    }
+                    if lab.unload_on_run_end:
+                        lab.resident.discard(payload["model"])
+                return self.send({"run_id": run_id, "status": "started"}, 202)
+            if self.path.startswith(prefix + "/runs/") and self.path.endswith("/stop"):
+                return self.send({"status": "stopping"})
+            return self.send({"error": "not found"}, 404)
+
+    return Handler
+
+
+@pytest.fixture
+def lab():
+    state = Lab()
+    servers = []
+    for kind in ("ollama", "hermes"):
+        server = ThreadingHTTPServer(("127.0.0.1", 0), handler(state, kind))
+        server.daemon_threads = True
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        servers.append(server)
+    state.ollama = f"http://127.0.0.1:{servers[0].server_port}"
+    state.hermes = f"http://127.0.0.1:{servers[1].server_port}/p/playground"
+    try:
+        yield state
+    finally:
+        for server in servers:
+            server.shutdown()
+            server.server_close()
+
+
+class NightClock(LiveClock):
+    def __init__(self):
+        start = datetime(2026, 11, 13, 1, 0, tzinfo=EASTERN)
+        self.epoch = multiprocessing.get_context("fork").Value("d", start.timestamp())
+
+    def now(self):
+        return datetime.fromtimestamp(self.epoch.value, timezone.utc).astimezone(EASTERN)
+
+
+class Host:
+    def __init__(self, delay=0.0):
+        self.delay = delay
+
+    def memory(self):
+        return Reading(time.monotonic(), 20, own_gib=1, awake_seconds=20_000)
+
+    def priority(self):
+        # A live tenant reading runs Nightshift's readers and can take longer
+        # than the supervisor's 0.1 second observation bound.
+        time.sleep(self.delay)
+        return Priority(time.monotonic())
+
+
+class Rules:
+    def gather(self, job, deadline):
+        return SimpleNamespace(aux_resident_gb=9, resident_total_gb=9, total_gb=48, headroom_gb=4)
+
+    def evaluate(self, inputs):
+        return SimpleNamespace(admitted=True)
+
+    def validate(self, data, stem, ceiling):
+        return data["job"]
+
+
+def environment(priority_delay=0.0):
+    clock = NightClock()
+    made = {}
+
+    def tools(workspace):
+        made["tools"] = FakeTools(clock)
+        return made["tools"]
+
+    def browser(records, attempt_id, bundle):
+        return FakeFileChecker(made["tools"], RULES)
+
+    def schedule():
+        return ScheduleState(clock.monotonic(), OWNERS, known=True, dawn_ok=True, phase="NIGHT")
+
+    return Environment(clock, Host(priority_delay), Rules(), schedule, lambda: 30.0, browser, tools)
+
+
+def private(path, text):
+    path.write_text(text)
+    path.chmod(0o600)
+    return path
+
+
+@pytest.fixture
+def inputs(tmp_path):
+    records = tmp_path / "records"
+    records.mkdir(mode=0o700)
+    brief = private(tmp_path / "brief.txt", "A page whose scene follows the mouse.")
+    key = private(tmp_path / "hermes.key", "fake-key\n")
+    return SimpleNamespace(records=records, brief=brief, key=key, root=tmp_path)
+
+
+def arm_argv(lab, inputs, arm, *, seed=None, version=VERSION, sha=None):
+    import hashlib
+
+    return [
+        "pilot-arm",
+        "--arm",
+        arm,
+        "--brief-file",
+        str(inputs.brief),
+        "--brief-sha256",
+        sha or hashlib.sha256(inputs.brief.read_bytes()).hexdigest(),
+        "--seed",
+        seed or f"seed-{arm}",
+        "--approval-reference",
+        REFERENCE,
+        "--ollama-version",
+        version,
+        "--ollama-endpoint",
+        lab.ollama,
+        "--records",
+        str(inputs.records),
+        "--nightshift-checkout",
+        str(inputs.root),
+        "--nightshift-config",
+        str(inputs.brief),
+        "--browser-config",
+        str(inputs.brief),
+        "--profile-source",
+        str(PROFILE),
+        "--hermes-endpoint",
+        lab.hermes,
+        "--hermes-key-file",
+        str(inputs.key),
+    ]
+
+
+def run_arm(lab, inputs, arm, capsys, *, priority_delay=0.0, **changes):
+    code = cli(arm_argv(lab, inputs, arm, **changes), environment(priority_delay))
+    summary = json.loads(capsys.readouterr().out)
+    store = Records(inputs.records, REPO)
+    record = store.read(summary["attempt_id"]) if summary.get("completed") else None
+    return code, summary, record
+
+
+def test_pilot_arm__full__builder_and_reviewer_never_loaded_together(lab, inputs, capsys):
+    """Catches: the 9B request while the 27B is loaded, or the repair before the reload.
+
+    The host's priority reading is slower than the parent's observation bound,
+    so this also catches a parent guard that would stop on a slow live reading.
+    """
+    code, summary, record = run_arm(lab, inputs, "full", capsys, priority_delay=0.3)
+    assert code == 0, summary
+    assert record["outcome"]["status"] == "passed", record["outcome"]
+    assert lab.overlap == []
+    assert record["local_only_proof"]["mode"] == "pilot-night-live"
+    rounds = record["review"]["rounds"]
+    assert [r["failed"] for r in rounds] == [["C6.mouse"], []]
+    assert rounds[0]["reviewer"]["status"] == "accepted"
+    swap = rounds[0]["swap"]
+    assert swap["status"] == "restored"
+    for field in ("builder_unload_seconds", "reviewer_unload_seconds", "builder_reload_seconds"):
+        assert 0 <= swap[field] < ARM_SECONDS
+    (chat,) = lab.chats
+    assert chat["model"] == REVIEWER and chat["keep_alive"] == 0
+    assert all("images" not in message for message in chat["messages"])
+    assert [(g["model"], g.get("keep_alive")) for g in lab.generates] == [(BUILDER, 0), (BUILDER, None)]
+    cleanup = [e["data"] for e in record["log"] if e["kind"] == "transport_cleanup"][-1]
+    assert cleanup["upstream_released"] is True and cleanup["unknown_request_ids"] == []
+    assert record["resources"]["builder_peak_gib"] == 30
+    assert record["model_and_profile"]["seed"] == "seed-full"
+    assert dict(record["model_and_profile"]["applied"])["builder_ollama_digest"] == "b" * 64
+    assert summary["rounds"][0]["swap"]["status"] == "restored"
+
+
+def test_pilot_arm__builder_not_served_by_this_ollama__setup_failure_before_reviewer(lab, inputs, capsys):
+    """Catches: assuming the builder left memory when this Ollama never held it."""
+    lab.unload_on_run_end = True
+    code, _, record = run_arm(lab, inputs, "full", capsys)
+    assert record["outcome"] == {
+        **record["outcome"],
+        "status": "setup_failure",
+        "kind": "builder_residency_unproven",
+    }
+    assert lab.chats == []
+
+
+def test_pilot_arm__builder_unload_ignored__setup_failure_without_reviewer_request(
+    lab, inputs, capsys, monkeypatch
+):
+    """Catches: a 9B request after an unload that Ollama never carried out."""
+    import playground.pilot
+
+    monkeypatch.setattr(playground.pilot, "ModelSwap", functools.partial(ModelSwap, unload_seconds=1))
+    lab.ignore_unload = True
+    code, _, record = run_arm(lab, inputs, "full", capsys)
+    assert record["outcome"]["kind"] == "builder_unload_unconfirmed"
+    assert record["outcome"]["status"] == "setup_failure"
+    assert lab.chats == [] and lab.overlap == []
+
+
+def test_pilot_arm__solo__checker_report_repair_without_ollama_calls(lab, inputs, capsys):
+    """Catches: a solo arm consulting or swapping the reviewer."""
+    code, summary, record = run_arm(lab, inputs, "solo", capsys)
+    assert code == 0, summary
+    assert record["outcome"]["status"] == "passed"
+    assert lab.chats == [] and lab.generates == []
+    assert len(record["review"]["rounds"]) == 2
+    assert record["local_only_proof"]["mode"] == "pilot-night-live"
+
+
+def test_pilot_arm__single__one_round_only(lab, inputs, capsys):
+    code, summary, record = run_arm(lab, inputs, "single", capsys)
+    assert record["outcome"]["kind"] == "round_limit"
+    assert len(record["review"]["rounds"]) == 1
+    assert len(lab.runs) == 1
+
+
+def test_pilot_arm__second_arm_same_night__admitted_and_kept_apart(lab, inputs, capsys):
+    """Catches: the P5 one-attempt rule refusing the pilot's other arms."""
+    run_arm(lab, inputs, "single", capsys)
+    code, summary, record = run_arm(lab, inputs, "solo", capsys)
+    assert code == 0, summary
+    assert record["outcome"]["status"] == "passed"
+
+
+def test_pilot_arm__unpinned_ollama_version__no_builder_or_model_request(lab, inputs, capsys):
+    lab.version = "0.41.0"
+    code, summary, _ = run_arm(lab, inputs, "full", capsys)
+    assert code == 1 and summary["reason"] == "version_mismatch"
+    assert lab.runs == {} and lab.chats == [] and lab.generates == []
+
+
+def test_pilot_arm__changed_brief__refused_before_any_request(lab, inputs, capsys):
+    """Catches: a job running a brief other than the one it was rendered for."""
+    code, summary, _ = run_arm(lab, inputs, "full", capsys, sha="0" * 64)
+    assert code == 1 and summary["reason"] == "brief_changed"
+    assert lab.runs == {}
+
+
+def test_pilot_arm__shared_key_file__refused(lab, inputs, capsys):
+    inputs.key.chmod(0o644)
+    code, summary, _ = run_arm(lab, inputs, "solo", capsys)
+    assert code == 1 and "private" in summary["error"]
+    assert lab.runs == {}
+
+
+# Transport policy --------------------------------------------------------------------------------
+
+
+def policy_rig(lab, arm, *, reviewer_model=REVIEWER, swap=True, repair=True):
+    activity = Activity()
+    builder = select_builder_profile(Profile(PROFILE), "dflash2-27b")
+    gateway = HermesGateway(builder, activity, lab.hermes, "fake-key")
+    reviewer = OllamaReviewer(lab.ollama, reviewer_model, "9" * 64)
+    clock = NightClock()
+    spec = arm_spec(
+        attempt_id="policy",
+        arm=arm,
+        brief="brief",
+        theme="pilot",
+        seed="seed",
+        reference=REFERENCE,
+        now=clock.now(),
+        dawn=clock.next_civil("06:00"),
+        builder=gateway,
+        reviewer=reviewer,
+        settings={},
+    )
+    if not repair:
+        spec = replace(spec, review=replace(spec.review, repair_rounds=None))
+
+    class LiveTenant:
+        peak_gib = 30
+
+        def admits_live(self, candidate):
+            return candidate.binding() == spec.binding()
+
+    services = SimpleNamespace(
+        gateway=gateway,
+        host=PriorityHost(LiveTenant(), activity),
+        activity_monitor=Monitor(activity),
+        reviewer=reviewer if arm == "full" else None,
+        swap=ModelSwap(lab.ollama, BUILDER, reviewer_model) if arm == "full" and swap else None,
+    )
+    return services, spec
+
+
+@pytest.mark.parametrize("arm", ["single", "solo", "full"])
+def test_policy__exact_pilot_services__admitted(lab, arm):
+    services, spec = policy_rig(lab, arm)
+    assert policy(services, spec)["mode"] == "pilot-night-live"
+
+
+def test_policy__full_arm_without_swap__refused(lab):
+    """Catches: a full arm that would load the 9B beside the 27B."""
+    services, spec = policy_rig(lab, "full", swap=False)
+    with pytest.raises(Stop, match="pilot_live_forbidden"):
+        policy(services, spec)
+
+
+def test_policy__other_reviewer_identity__refused(lab):
+    """Catches: the pilot's full arm accepting a reviewer other than the exact 9B."""
+    services, spec = policy_rig(lab, "full", reviewer_model="qwen3.6-35b-a3b:latest")
+    with pytest.raises(Stop, match="pilot_live_forbidden"):
+        policy(services, spec)
+
+
+def test_policy__reviewer_in_solo_arm__refused(lab):
+    services, spec = policy_rig(lab, "solo")
+    services.reviewer = OllamaReviewer(lab.ollama, REVIEWER, "9" * 64)
+    with pytest.raises(Stop, match="pilot_live_forbidden"):
+        policy(services, spec)
+
+
+def test_policy__9b_outside_the_pilot__refused(lab):
+    """Catches: the 9B identity enabling live open-ended review or a calibration night."""
+    services, spec = policy_rig(lab, "full", repair=False)
+    services.swap = None
+    with pytest.raises(Stop, match="p1_live_gateway_forbidden|p4r_live_reviewer_forbidden"):
+        policy(services, spec)
+
+
+# Model swap adapter ------------------------------------------------------------------------------
+
+
+def test_model_swap__release_confirm_reload__timed_and_exact(lab):
+    swap = ModelSwap(lab.ollama, BUILDER, REVIEWER)
+    lab.load(BUILDER)
+    released = swap.release_builder(30)
+    assert released["builder_resident_before_unload"] is True
+    assert BUILDER not in lab.resident
+    assert swap.confirm_reviewer_released(30)["reviewer_unload_seconds"] >= 0
+    assert swap.reload_builder(30)["builder_reload_seconds"] >= 0
+    assert lab.resident == {BUILDER}
+    assert lab.generates == [{"model": BUILDER, "keep_alive": 0}, {"model": BUILDER}]
+
+
+def test_model_swap__ignored_unload__bounded_by_the_remaining_budget(lab):
+    """Catches: waiting past the attempt's time for an unload that never happens."""
+    lab.load(BUILDER)
+    lab.ignore_unload = True
+    swap = ModelSwap(lab.ollama, BUILDER, REVIEWER)
+    started = time.monotonic()
+    with pytest.raises(Stop, match="builder_unload_unconfirmed"):
+        swap.release_builder(0.6)
+    assert time.monotonic() - started < 1.5
+
+
+def test_model_swap__lingering_reviewer__unconfirmed(lab):
+    lab.load(REVIEWER)
+    swap = ModelSwap(lab.ollama, BUILDER, REVIEWER)
+    with pytest.raises(Stop, match="reviewer_unload_unconfirmed"):
+        swap.confirm_reviewer_released(0.6)
+
+
+def test_model_swap__non_loopback_or_same_models__refused():
+    with pytest.raises(ValueError, match="loopback"):
+        ModelSwap("http://10.0.0.2:11434", BUILDER, REVIEWER)
+    with pytest.raises(ValueError, match="two different"):
+        ModelSwap("http://127.0.0.1:11434", BUILDER, BUILDER)
+
+
+# Job rendering and submission --------------------------------------------------------------------
+
+
+def jobs_argv(inputs, *extra):
+    return [
+        "pilot-jobs",
+        "--brief-file",
+        str(inputs.brief),
+        "--task",
+        "Mouse Scene",
+        "--approval-reference",
+        REFERENCE,
+        "--ollama-version",
+        VERSION,
+        "--records",
+        str(inputs.records),
+        *extra,
+    ]
+
+
+def test_pilot_jobs__three_arms_same_budget_models_and_peak(inputs, capsys):
+    """Catches: arms with unequal budgets, a full arm missing its reviewer, or shared seeds."""
+    assert cli(jobs_argv(inputs)) == 0
+    output = json.loads(capsys.readouterr().out)
+    assert output["submitted"] is False
+    jobs = {item["arm"]: item for item in output["jobs"]}
+    assert set(jobs) == {"single", "solo", "full"}
+    for arm, item in jobs.items():
+        path = Path(item["file"])
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
+        job = tomllib.loads(path.read_text())["job"]
+        assert job == item["job"]
+        assert job["id"] == f"pilot-mouse-scene-{arm}"
+        assert (job["duration_cap_min"], job["estimate_min"], job["peak_gb"]) == (
+            JOB_CAP_MINUTES,
+            ARM_SECONDS // 60,
+            30,
+        )
+        assert job["priority"] == "playground" and job["on_preempt"] == "kill-safe"
+        assert job["models"] == ([BUILDER, REVIEWER] if arm == "full" else [BUILDER])
+        shell = job["command"][2]
+        assert job["command"][:2] == ["/bin/zsh", "-lc"]
+        argv = shlex.split(shell.split(" && exec ", 1)[1])
+        assert argv[:3] == ["python3", "-m", "playground"]
+        args = parser().parse_args(argv[3:])
+        assert args.arm == arm and args.seed == item["seed"]
+        assert args.approval_reference == REFERENCE and args.ollama_version == VERSION
+        copy = Path(args.brief_file)
+        assert copy.read_text() == inputs.brief.read_text()
+        assert stat.S_IMODE(copy.stat().st_mode) == 0o600
+    assert len({item["seed"] for item in jobs.values()}) == 3
+
+
+def test_pilot_jobs__submit__each_job_through_nightshift_submit(inputs, capsys):
+    checkout = inputs.root / "nightshift"
+    checkout.mkdir()
+    config = checkout / "nightshift.toml"
+    config.write_text("[nightshift]\n")
+    calls = []
+
+    def runner(command, **kwargs):
+        calls.append((command, kwargs["cwd"], Path(command[3]).read_text()))
+        return SimpleNamespace(returncode=0, stdout="queued\n", stderr="")
+
+    argv = jobs_argv(
+        inputs, "--submit", "--nightshift-checkout", str(checkout), "--nightshift-config", str(config)
+    )
+    assert cli(argv, runner=runner) == 0
+    output = json.loads(capsys.readouterr().out)
+    assert output["submitted"] is True and output["nightshift"] == ["queued\n"] * 3
+    assert [c[0][:3] for c in calls] == [["python3", "-m", "nightshift.submit"]] * 3
+    assert all(c[0][4:] == ["--config", str(config.resolve())] and c[1] == checkout.resolve() for c in calls)
+    assert [tomllib.loads(c[2])["job"]["id"] for c in calls] == [
+        "pilot-mouse-scene-single",
+        "pilot-mouse-scene-solo",
+        "pilot-mouse-scene-full",
+    ]
+
+
+def test_pilot_jobs__nightshift_rejection__reported(inputs, capsys):
+    checkout = inputs.root / "nightshift"
+    checkout.mkdir()
+    config = checkout / "nightshift.toml"
+    config.write_text("[nightshift]\n")
+
+    def runner(command, **kwargs):
+        return SimpleNamespace(returncode=2, stdout="", stderr="peak above ceiling")
+
+    argv = jobs_argv(
+        inputs, "--submit", "--nightshift-checkout", str(checkout), "--nightshift-config", str(config)
+    )
+    with pytest.raises(RuntimeError, match="peak above ceiling"):
+        cli(argv, runner=runner)
+
+
+def test_pilot_jobs__shared_brief_file__refused(inputs):
+    os.chmod(inputs.brief, 0o644)
+    with pytest.raises(ValueError, match="private"):
+        cli(jobs_argv(inputs))

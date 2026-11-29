@@ -5,8 +5,9 @@ the confined tools, and the independent checker runs. In the full arm a separate
 reviewer conversation then reads a fresh pack of brief, code, checker results and
 calibrated screenshots, and returns one plain-words diagnosis and one next step.
 The runner never reads the reviewer's words for control: only a checker pass, a
-hard limit or the stuck rule ends an attempt. Solo baselines omit the reviewer
-and give checker failures straight to the builder, which is also the fallback.
+hard limit, the stuck rule or a pilot arm's bound round limit ends an attempt.
+Solo baselines omit the reviewer and give checker failures straight to the
+builder, which is also the fallback.
 """
 
 from __future__ import annotations
@@ -15,11 +16,12 @@ import hashlib
 import json
 import re
 import shutil
+import time
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
 from .contracts import Request, Tool, digest
-from .gates import Stop
+from .gates import CLEANUP_SECONDS, Stop
 
 WINDOW_TOKENS = 64_000
 PACK_TOKENS = 32_000  # About half the window; the rest is reply and tool room.
@@ -332,14 +334,18 @@ class ReviewLoop:
 
     def drive(self, attempt):
         review = attempt.spec.review
-        if review.arm not in ("full", "solo"):
+        if review.arm not in ("full", "solo", "single"):
             raise Stop("review_arm_mismatch", "setup_failure")
         services = attempt.services
         mode = attempt.review_mode
+        # The pilot's reviewer has no calibration sign-off: its notes reach the
+        # builder, but screenshots never do.
         trusted = mode == "full" and attempt.records.reviewer_calibrated(
             attempt.spec, getattr(attempt.services.checker, "version", None)
         )
         fallback = mode == "solo_fallback"
+        if (mode == "pilot") != (review.repair_rounds is not None):
+            raise Stop("review_mode_mismatch", "setup_failure")
         state = LoopState()
         round_no = 0
         while True:
@@ -402,6 +408,10 @@ class ReviewLoop:
                 state.log.append(line)
                 attempt.emit("review_stop", {"round": round_no, "reason": "stuck", "checks": stuck})
                 return "failed", "stuck"
+            if review.repair_rounds is not None and round_no > review.repair_rounds:
+                state.log.append(line)
+                attempt.emit("review_stop", {"round": round_no, "reason": "round_limit"})
+                return "failed", "round_limit"
             state.note = None
             if review.arm == "full" and not fallback:
                 state.note, status = self.review(attempt, state, round_no, summary, trusted)
@@ -479,7 +489,14 @@ class ReviewLoop:
             screenshots=images,
             round_no=round_no,
         )
-        note, status = ask_reviewer(attempt, pack, images, state.reviewer_prompts)
+        swap = getattr(attempt.services, "swap", None)
+        note, status = ask_reviewer(
+            attempt,
+            pack,
+            images,
+            state.reviewer_prompts,
+            swap=(lambda: ModelTurn(attempt, swap, round_no)) if swap is not None else None,
+        )
         attempt.emit(
             "review_note",
             {
@@ -570,7 +587,61 @@ class BuilderOnlyLoop:
         )
 
 
-def ask_reviewer(attempt, pack, images, seen):
+class ModelTurn:
+    """One model loaded at a time around a reviewer request.
+
+    The builder is unloaded, and its absence confirmed, before the reviewer
+    request starts. Afterwards the reviewer's own unload is confirmed and the
+    builder reloads. Every wait draws on the attempt's shared time limit. A
+    failed or unconfirmed step ends the attempt as a setup failure; it never
+    goes on with both models possibly loaded. The seconds of each step are
+    recorded in the round entry.
+    """
+
+    def __init__(self, attempt, swap, round_no):
+        self.attempt, self.swap = attempt, swap
+        self.entry = {"round": round_no, "status": "started"}
+        self.started = None
+
+    def remaining(self):
+        attempt = self.attempt
+        used = attempt.services.clock.monotonic() - attempt.guard.started
+        left = attempt.spec.limits.elapsed_seconds - CLEANUP_SECONDS - used
+        if left <= 0:
+            raise Stop("elapsed_limit")
+        return left
+
+    def _step(self, call, field):
+        try:
+            result = call(self.remaining())
+        except Stop as stop:
+            self.finish(stop.reason)
+            raise
+        except Exception as exc:
+            self.entry["error"] = type(exc).__name__
+            self.finish(field + "_failed")
+            raise Stop(field + "_failed", "setup_failure") from exc
+        self.entry.update(result)
+
+    def release(self):
+        self.attempt.guard.check(request=True)
+        self.started = time.monotonic()
+        self._step(self.swap.release_builder, "builder_unload")
+
+    def restore(self):
+        self._step(self.swap.confirm_reviewer_released, "reviewer_unload")
+        self.attempt.guard.check(request=True)
+        self._step(self.swap.reload_builder, "builder_reload")
+        self.finish("restored")
+
+    def finish(self, status):
+        self.entry["status"] = status
+        if self.started is not None:
+            self.entry["total_seconds"] = time.monotonic() - self.started
+        self.attempt.emit("review_swap", dict(self.entry))
+
+
+def ask_reviewer(attempt, pack, images, seen, *, swap=None):
     """One reviewer request. Problems drop the note; they cannot end the attempt."""
     review = attempt.spec.review
     if attempt.role_requests["reviewer"] >= review.reviewer_requests:
@@ -579,13 +650,26 @@ def ask_reviewer(attempt, pack, images, seen):
         return None, "unchanged_inputs"  # R19: never resend an identical request.
     seen.add(pack)
     cap = reply_cap(attempt.spec.limits, pack, REVIEWER_REPLY_TOKENS)
+    turn = swap() if swap is not None else None
+    if turn is not None:
+        turn.release()
     try:
         reply = attempt.request(Request(pack), role="reviewer", images=images, cap=cap)
     except Stop as stop:
         if stop.reason not in SOFT_REVIEWER_STOPS or stop.outcome != "failed":
+            if turn is not None:
+                turn.finish("stopped: " + stop.reason)
             raise
         attempt.release_request()
+        if turn is not None:
+            turn.restore()
         return None, stop.reason
+    except BaseException as exc:
+        if turn is not None:
+            turn.finish("stopped: " + type(exc).__name__)
+        raise
+    if turn is not None:
+        turn.restore()
     note, problem = parse_note(reply.text)
     return note, problem or "accepted"
 

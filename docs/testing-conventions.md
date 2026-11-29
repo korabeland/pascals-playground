@@ -21,7 +21,9 @@ playground/
   fakes.py           fake clock, gateway, checker, tools and host signals
   transport.py       explicit allow-list and supervisor-owned cancellation
   review.py          P4R review loop, starting packs and reviewer calibration
-  scoring.py         P4R cohorts and the fixed success bar
+  scoring.py         P4R cohorts, the fixed success bar and the pilot's per-arm measures
+  model_swap.py      one local model at a time for the pilot's full arm
+  pilot.py           pilot-arm and pilot-jobs commands
   pascal/            frozen Pascal adapter with source hashes
 tests/
   conftest.py        shared offline attempt setup
@@ -30,6 +32,8 @@ tests/
   test_records.py    durability, crash recovery and immutability
   test_sandbox.py    real kernel confinement and owned-process cleanup
   test_review.py     P4R loop, packs, limits, calibration and scoring with fakes
+  test_pilot.py      pilot arms, swap order, night rules and scoring with fakes
+  test_pilot_live.py pilot commands against fake Hermes, Ollama and Nightshift
 ```
 
 P3 checker tests and page fixtures use `tests/checker/`, `tests/fixtures/known-good/` and `tests/fixtures/broken/`. Broken fixtures contain an exact expected finding and one deterministic edit to a known-good page. The materializer refuses ambiguous edits. The fakes power the runner safety tests, so they live in the runtime package rather than being duplicated under tests.

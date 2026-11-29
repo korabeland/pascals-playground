@@ -413,9 +413,7 @@ def test_pilot_arm__timed_out_reviewer_with_confirmed_unload_allows_next_arm(
 ):
     import playground.pilot
 
-    monkeypatch.setattr(
-        playground.pilot, "OllamaReviewer", functools.partial(OllamaReviewer, timeout=0.1)
-    )
+    monkeypatch.setattr(playground.pilot, "OllamaReviewer", functools.partial(OllamaReviewer, timeout=0.1))
     lab.reviewer_delay = 0.3
     first_code, _, first = run_arm(lab, inputs, "full", capsys)
     assert first_code == 0

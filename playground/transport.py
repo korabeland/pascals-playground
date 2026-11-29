@@ -49,32 +49,33 @@ def _pilot_policy(services, spec):
         and services.activity_monitor.activity is gateway.activity
         and getattr(host.host, "admits_live", lambda _: False)(spec)
     )
-    if review.arm == "full":
-        matched = (
-            type(reviewer) is OllamaReviewer
-            and review.reviewer_models == ((reviewer.model, reviewer.model_digest),)
-            and review.reviewer_profile_hash == reviewer.profile_hash
-            and type(swap) is ModelSwap
-            and swap.builder_model == gateway.models[0][0]
-            and swap.reviewer_model == reviewer.model
-            and swap.port == reviewer.port
-        )
-    else:
-        matched = reviewer is None and swap is None
+    reviewer_profile = (
+        review.reviewer_profile_hash if review.arm == "full" else review.comparison_reviewer_profile_hash
+    )
+    matched = (
+        type(reviewer) is OllamaReviewer
+        and identity == ((reviewer.model, reviewer.model_digest),)
+        and reviewer_profile == reviewer.profile_hash
+        and type(swap) is ModelSwap
+        and swap.builder_model == gateway.models[0][0]
+        and swap.reviewer_model == reviewer.model
+        and swap.port == reviewer.port
+    )
     if not admitted or not matched:
         raise Stop("pilot_live_forbidden", "setup_failure")
     return {
         "mode": "pilot-night-live",
         "inference": "Hermes v0.23 authenticated local Runs API; frozen Playground profile",
         "arm": review.arm,
+        "reviewer_residency": "the exact 9B reviewer is absent before every builder request",
         **(
             {
                 "reviewer": "local Ollama reviewer; synchronous non-streaming request in the owned attempt worker",
                 "reviewer_model": reviewer.model,
                 "reviewer_digest": reviewer.model_digest,
                 "screenshots": "never sent; the pilot reviewer has no calibration sign-off",
-                "model_swap": "builder unloaded and confirmed absent before each reviewer request; "
-                "reviewer unload confirmed and builder reloaded after it",
+                "model_swap": "reviewer absence confirmed before builder requests; builder unloaded before "
+                "reviewer requests and reloaded after confirmed reviewer unload",
             }
             if review.arm == "full"
             else {}

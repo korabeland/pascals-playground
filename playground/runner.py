@@ -121,6 +121,34 @@ class Attempt:
         cap = spec.limits.reply_tokens if cap is None else cap
         if cap < 1:
             raise Stop("context_exhausted")
+        if role == "builder" and spec.review is not None and spec.review.repair_rounds is not None:
+            swap = self.services.swap
+            if swap is None:
+                raise Stop("reviewer_residency_unproven", "setup_failure")
+            started = self.services.clock.monotonic()
+            budget = (
+                spec.limits.elapsed_seconds
+                - CLEANUP_SECONDS
+                - (started - self.guard.started)
+            )
+            if budget <= 0:
+                raise Stop("elapsed_limit")
+            try:
+                evidence = swap.ensure_reviewer_absent(budget)
+            except Stop:
+                self.emit(
+                    "reviewer_residency",
+                    {"confirmed": False, "seconds": self.services.clock.monotonic() - started},
+                )
+                raise
+            except Exception as exc:
+                self.emit(
+                    "reviewer_residency",
+                    {"confirmed": False, "seconds": self.services.clock.monotonic() - started},
+                )
+                raise Stop("reviewer_residency_unproven", "setup_failure") from exc
+            self.emit("reviewer_residency", {"confirmed": True, **evidence})
+            self.guard.check(request=True)
         self.records.reserve_request(spec, self.services.clock.now(), action.prompt, role)
         request_id = f"{spec.attempt_id}:{self.requests + 1}"
         self.issued_requests.add(request_id)

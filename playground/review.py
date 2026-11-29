@@ -634,6 +634,7 @@ class ModelTurn:
 
     def restore(self):
         self._step(self.swap.confirm_reviewer_released, "reviewer_unload")
+        self.finish("reviewer_released")
         self.attempt.guard.check(request=True)
         self._step(self.swap.reload_builder, "builder_reload")
         self.finish("restored")

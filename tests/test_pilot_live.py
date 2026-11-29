@@ -69,6 +69,7 @@ class Lab:
         self.version = VERSION
         self.ignore_unload = False
         self.linger_reviewer = False
+        self.reviewer_delay = 0
         self.unload_on_run_end = False
 
     def load(self, model):
@@ -164,6 +165,8 @@ def handler(lab, kind):
                     if payload.get("keep_alive") == 0 and not lab.linger_reviewer:
                         with lab.lock:
                             lab.resident.discard(payload["model"])
+                    if lab.reviewer_delay:
+                        time.sleep(lab.reviewer_delay)
                     return self.send(reply)
                 return self.send({"error": "not found"}, 404)
             assert self.headers.get("Authorization") == "Bearer fake-key"
@@ -349,6 +352,82 @@ def test_pilot_arm__full__builder_and_reviewer_never_loaded_together(lab, inputs
     assert summary["rounds"][0]["swap"]["status"] == "restored"
 
 
+@pytest.mark.parametrize("arm", ["single", "solo", "full"])
+def test_pilot_arm__reviewer_is_unloaded_before_every_arms_builder(lab, inputs, capsys, arm):
+    lab.load(REVIEWER)
+    code, summary, record = run_arm(lab, inputs, arm, capsys)
+    expected = "round_limit" if arm == "single" else "code_checks_passed"
+    assert record["outcome"]["kind"] == expected, summary
+    assert REVIEWER not in lab.resident
+    assert lab.overlap == []
+    checks = [e["data"] for e in record["log"] if e["kind"] == "reviewer_residency"]
+    assert checks and all(item["confirmed"] for item in checks)
+    assert all(item["reviewer_unload_seconds"] >= 0 for item in checks)
+
+
+@pytest.mark.parametrize("arm", ["single", "solo", "full"])
+def test_pilot_arm__unconfirmed_reviewer_absence_stops_before_builder(lab, inputs, capsys, monkeypatch, arm):
+    import playground.pilot
+
+    monkeypatch.setattr(playground.pilot, "ModelSwap", functools.partial(ModelSwap, unload_seconds=0.5))
+    lab.load(REVIEWER)
+    lab.ignore_unload = True
+    _, _, record = run_arm(lab, inputs, arm, capsys)
+    assert record["outcome"]["kind"] == "reviewer_unload_unconfirmed"
+    assert lab.runs == {}
+    assert lab.overlap == []
+
+
+def test_pilot_arm__unconfirmed_reviewer_unload_blocks_the_next_arm(lab, inputs, capsys, monkeypatch):
+    import playground.pilot
+
+    monkeypatch.setattr(playground.pilot, "ModelSwap", functools.partial(ModelSwap, unload_seconds=0.5))
+    lab.linger_reviewer = True
+    _, _, first = run_arm(lab, inputs, "full", capsys)
+    assert first["outcome"]["kind"] == "upstream_release_unproven"
+    first_round = first["review"]["rounds"][0]
+    reviewer_ids = {
+        event["data"]["id"]
+        for event in first["log"]
+        if event["kind"] == "request" and event["data"].get("role") == "reviewer"
+    }
+    assert reviewer_ids
+    assert any(
+        event["kind"] == "reply"
+        and event["data"].get("request_id") in reviewer_ids
+        and event["data"].get("transport_complete") is True
+        for event in first["log"]
+    )
+    assert first_round["swap"]["status"] == "reviewer_unload_unconfirmed"
+    assert "reviewer_unload_seconds" not in first_round["swap"]
+    cleanup = [e["data"] for e in first["log"] if e["kind"] == "transport_cleanup"][-1]
+    assert cleanup["upstream_released"] is False
+    prior_runs = len(lab.runs)
+    _, _, second = run_arm(lab, inputs, "solo", capsys)
+    assert second["outcome"]["kind"] == "upstream_release_unproven"
+    assert len(lab.runs) == prior_runs
+
+
+def test_pilot_arm__timed_out_reviewer_with_confirmed_unload_allows_next_arm(
+    lab, inputs, capsys, monkeypatch
+):
+    import playground.pilot
+
+    monkeypatch.setattr(
+        playground.pilot, "OllamaReviewer", functools.partial(OllamaReviewer, timeout=0.1)
+    )
+    lab.reviewer_delay = 0.3
+    first_code, _, first = run_arm(lab, inputs, "full", capsys)
+    assert first_code == 0
+    assert first["review"]["rounds"][0]["reviewer"]["status"] == "request_timeout"
+    assert "reviewer_unload_seconds" in first["review"]["rounds"][0]["swap"]
+    cleanup = [e["data"] for e in first["log"] if e["kind"] == "transport_cleanup"][-1]
+    assert cleanup["upstream_released"] is True
+    second_code, _, second = run_arm(lab, inputs, "solo", capsys)
+    assert second_code == 0
+    assert second["outcome"]["status"] == "passed"
+
+
 def test_pilot_arm__builder_not_served_by_this_ollama__setup_failure_before_reviewer(lab, inputs, capsys):
     """Catches: assuming the builder left memory when this Ollama never held it."""
     lab.unload_on_run_end = True
@@ -456,8 +535,8 @@ def policy_rig(lab, arm, *, reviewer_model=REVIEWER, swap=True, repair=True):
         gateway=gateway,
         host=PriorityHost(LiveTenant(), activity),
         activity_monitor=Monitor(activity),
-        reviewer=reviewer if arm == "full" else None,
-        swap=ModelSwap(lab.ollama, BUILDER, reviewer_model) if arm == "full" and swap else None,
+        reviewer=reviewer,
+        swap=ModelSwap(lab.ollama, BUILDER, reviewer_model) if swap else None,
     )
     return services, spec
 
@@ -475,6 +554,13 @@ def test_policy__full_arm_without_swap__refused(lab):
         policy(services, spec)
 
 
+@pytest.mark.parametrize("arm", ["single", "solo"])
+def test_policy__builder_only_arm_without_residency_check__refused(lab, arm):
+    services, spec = policy_rig(lab, arm, swap=False)
+    with pytest.raises(Stop, match="pilot_live_forbidden"):
+        policy(services, spec)
+
+
 def test_policy__other_reviewer_identity__refused(lab):
     """Catches: the pilot's full arm accepting a reviewer other than the exact 9B."""
     services, spec = policy_rig(lab, "full", reviewer_model="qwen3.6-35b-a3b:latest")
@@ -484,7 +570,7 @@ def test_policy__other_reviewer_identity__refused(lab):
 
 def test_policy__reviewer_in_solo_arm__refused(lab):
     services, spec = policy_rig(lab, "solo")
-    services.reviewer = OllamaReviewer(lab.ollama, REVIEWER, "9" * 64)
+    services.reviewer = OllamaReviewer(lab.ollama, "qwen3.6-35b-a3b:latest", "9" * 64)
     with pytest.raises(Stop, match="pilot_live_forbidden"):
         policy(services, spec)
 
@@ -510,6 +596,15 @@ def test_model_swap__release_confirm_reload__timed_and_exact(lab):
     assert swap.reload_builder(30)["builder_reload_seconds"] >= 0
     assert lab.resident == {BUILDER}
     assert lab.generates == [{"model": BUILDER, "keep_alive": 0}, {"model": BUILDER}]
+
+
+def test_model_swap__builder_preflight_unloads_a_resident_reviewer(lab):
+    swap = ModelSwap(lab.ollama, BUILDER, REVIEWER)
+    lab.load(REVIEWER)
+    result = swap.ensure_reviewer_absent(10)
+    assert REVIEWER not in lab.resident
+    assert result["reviewer_unload_seconds"] >= 0
+    assert lab.generates == [{"model": REVIEWER, "keep_alive": 0}]
 
 
 def test_model_swap__ignored_unload__bounded_by_the_remaining_budget(lab):

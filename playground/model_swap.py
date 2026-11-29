@@ -1,4 +1,4 @@
-"""One local model at a time for the diagnostician pilot's full arm.
+"""One local model at a time for the diagnostician pilot.
 
 The 27B builder and the 9B reviewer do not fit in memory together with safe
 headroom, so they take turns. Before each reviewer request the builder is
@@ -28,7 +28,7 @@ MAX_RESPONSE_BYTES = 262_144
 
 
 class ModelSwap:
-    """Unload, confirm and reload one builder model around reviewer requests."""
+    """Keep the reviewer absent for builder calls and swap around reviewer calls."""
 
     def __init__(
         self,
@@ -97,6 +97,17 @@ class ModelSwap:
         return any(
             isinstance(entry, dict) and model in (entry.get("name"), entry.get("model")) for entry in models
         )
+
+    def ensure_reviewer_absent(self, budget):
+        started = time.monotonic()
+        until = started + min(budget, self.unload_seconds)
+        if self.resident(self.reviewer_model, until=until):
+            reply = self._call(
+                "POST", "/api/generate", {"model": self.reviewer_model, "keep_alive": 0}, until=until
+            )
+            if reply.get("done") is not True or not self._wait(self.reviewer_model, False, until):
+                raise Stop("reviewer_unload_unconfirmed", "setup_failure")
+        return {"reviewer_unload_seconds": time.monotonic() - started}
 
     def _wait(self, model, present, until):
         while True:

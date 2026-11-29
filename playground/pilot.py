@@ -311,8 +311,8 @@ def run_arm(args, env, records):
         env.tools(workspace),
         env.browser(records, attempt_id, workspace),
         activity_monitor=Monitor(activity, read_idle=env.read_idle),
-        reviewer=reviewer if full else None,
-        swap=ModelSwap(args.ollama_endpoint, builder_model, REVIEWER) if full else None,
+        reviewer=reviewer,
+        swap=ModelSwap(args.ollama_endpoint, builder_model, REVIEWER),
     )
     try:
         record = run_attempt(admitted, ReviewLoop(), services, records)

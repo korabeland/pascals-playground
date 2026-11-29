@@ -152,6 +152,11 @@ class FakeSwap:
         self.resident.discard("builder")
         return {"builder_resident_before_unload": True, **result}
 
+    def ensure_reviewer_absent(self, budget):
+        return self._step(
+            "ensure_reviewer_absent", "reviewer_unload_seconds", "reviewer_unload_unconfirmed", budget
+        )
+
     def confirm_reviewer_released(self, budget):
         return self._step(
             "confirm_reviewer_released", "reviewer_unload_seconds", "reviewer_unload_unconfirmed", budget

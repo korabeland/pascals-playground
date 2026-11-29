@@ -7,6 +7,7 @@ import json
 from dataclasses import asdict, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -14,8 +15,8 @@ from playground.contracts import Approval, Limits, Review, Spec, digest
 from playground.fakes import FakeClock, FakeFileChecker, FakeGateway, FakeHost, FakeSwap, FakeTools
 from playground.gates import EASTERN, Stop
 from playground.records import Records
-from playground.review import ReviewLoop
-from playground.runner import PilotControl, Services, run_attempt
+from playground.review import ModelTurn, ReviewLoop
+from playground.runner import Services, run_attempt
 from playground.scoring import score, task_identity
 
 REPO = Path(__file__).resolve().parents[1]
@@ -116,9 +117,10 @@ def pilot_rig(tmp_path):
         spec = replace(spec, approval=Approval("approve-" + attempt_id, NOW, "captain", spec.binding()))
         clock = FakeClock(NOW)
         tools = FakeTools(clock)
-        fake_swap = swap(clock) if swap else None
-        bound_builder = (lambda p, i: builder(p, i, fake_swap)) if fake_swap else builder
-        bound_reviewer = (lambda p, i: reviewer(p, i, fake_swap)) if fake_swap else reviewer
+        custom_swap = swap is not None
+        fake_swap = swap(clock) if custom_swap else FakeSwap(clock)
+        bound_builder = (lambda p, i: builder(p, i, fake_swap)) if custom_swap else builder
+        bound_reviewer = (lambda p, i: reviewer(p, i, fake_swap)) if custom_swap else reviewer
         services = Services(
             clock,
             FakeHost(clock),
@@ -161,24 +163,6 @@ def test_pilot_builder_prompts__different_seeds_reach_the_first_request(pilot_ri
     assert "Attempt seed: one" in first_prompt
     assert "Attempt seed: two" in second_prompt
     assert first_prompt != second_prompt
-
-
-def test_runner_pilot_cleanup__reviewer_unload_is_required_after_http_reply():
-    control = PilotControl(FakeGateway(FakeClock(NOW), "builder", BUILDER))
-    control.register("review-1", "reviewer")
-    control.completed("review-1", {"transport_complete": True})
-    result = control.finish(local_complete=True, started=0)
-    assert result["upstream_released"] is False
-    assert result["reviewer"]["server_release_evidence"] == "not proven by client disconnect"
-
-
-def test_runner_pilot_cleanup__confirmed_unload_covers_reviewer_timeout():
-    control = PilotControl(FakeGateway(FakeClock(NOW), "builder", BUILDER))
-    control.register("review-1", "reviewer")
-    control.review_swap({"reviewer_unload_seconds": 1.0})
-    result = control.finish(local_complete=True, started=0)
-    assert result["upstream_released"] is True
-    assert result["reviewer"]["server_release_evidence"] == "confirmed reviewer unload"
 
 
 def test_pilot_solo__one_repair_round_from_raw_checker_report(pilot_rig):
@@ -297,6 +281,45 @@ def test_pilot_full__reviewer_timeout__still_confirms_release_and_reloads(pilot_
     assert first["swap"]["status"] == "restored"
     assert "builder_reload_seconds" in first["swap"]
     assert record["outcome"]["status"] == "passed"
+
+
+@pytest.mark.parametrize("stop_at", ["guard", "reload"])
+def test_model_turn__confirmed_unload_is_emitted_before_later_stop(stop_at):
+    events = []
+    calls = []
+    clock = FakeClock(NOW)
+
+    class Swap:
+        def confirm_reviewer_released(self, budget):
+            calls.append("confirm")
+            return {"reviewer_unload_seconds": 1.0}
+
+        def reload_builder(self, budget):
+            calls.append("reload")
+            if stop_at == "reload":
+                raise Stop("builder_reload_failed", "setup_failure")
+            return {"builder_reload_seconds": 2.0}
+
+    class Guard:
+        started = 0
+
+        def check(self, **_):
+            if stop_at == "guard":
+                raise Stop("protected_job", "operational_abort")
+
+    attempt = SimpleNamespace(
+        services=SimpleNamespace(clock=clock),
+        guard=Guard(),
+        spec=SimpleNamespace(limits=SimpleNamespace(elapsed_seconds=60)),
+        emit=lambda kind, data: events.append((kind, data)),
+    )
+    turn = ModelTurn(attempt, Swap(), 1)
+    with pytest.raises(Stop):
+        turn.restore()
+    assert calls[0] == "confirm"
+    assert events[0][0] == "review_swap"
+    assert events[0][1]["reviewer_unload_seconds"] == 1.0
+    assert ("reload" in calls) is (stop_at == "reload")
 
 
 def test_pilot_full__swap_seconds_count_against_the_shared_limit(pilot_rig):

@@ -731,3 +731,222 @@ def test_pilot_jobs__shared_brief_file__refused(inputs):
     os.chmod(inputs.brief, 0o644)
     with pytest.raises(ValueError, match="private"):
         cli(jobs_argv(inputs))
+
+
+# Settings file -----------------------------------------------------------------------------------
+
+SETTINGS = {
+    "PLAYGROUND_REPO": str(REPO),
+    "PLAYGROUND_RECORDS": "/srv/pg/records",
+    "PLAYGROUND_NIGHTSHIFT_CHECKOUT": "/srv/pg/nightshift",
+    "PLAYGROUND_NIGHTSHIFT_CONFIG": "/srv/pg/nightshift.toml",
+    "PLAYGROUND_BROWSER_CONFIG": "/srv/pg/browser.json",
+    "PLAYGROUND_PROFILE_SOURCE": "/srv/pg/profile",
+    "PLAYGROUND_HERMES_ENDPOINT": "http://127.0.0.1:8642/p/playground",
+    "PLAYGROUND_HERMES_KEY_FILE": "/srv/pg/hermes.key",
+}
+
+
+def settings_file(inputs, settings=None, *, extra="", mode=0o600, name="env"):
+    settings = SETTINGS if settings is None else settings
+    lines = ["# Playground settings, no secrets", "", *(f"{k}={v}" for k, v in settings.items())]
+    path = inputs.root / name
+    path.write_text("\n".join(lines) + "\n" + extra)
+    path.chmod(mode)
+    return path
+
+
+def job_shell(output, arm="single"):
+    return next(i for i in output["jobs"] if i["arm"] == arm)["job"]["command"][2]
+
+
+def test_pilot_jobs__env_file__command_loads_the_file_before_the_repo_change(inputs, capsys):
+    """Catches: a job that changes into the repo before its settings exist, or one that omits the file."""
+    env = settings_file(inputs)
+    assert cli(jobs_argv(inputs, "--env-file", str(env))) == 0
+    output = json.loads(capsys.readouterr().out)
+    for item in output["jobs"]:
+        command = item["job"]["command"]
+        assert command[:2] == ["/bin/zsh", "-lc"]
+        shell = command[2]
+        assert shell.index(shlex.quote(str(env))) < shell.index("cd ")
+        assert " && exec python3 -m playground pilot-arm " in shell
+        assert "eval" not in shell and "source" not in shell and ". " not in shell.split("&&")[0]
+        assert tomllib.loads(Path(item["file"]).read_text())["job"] == item["job"]
+
+
+def test_pilot_jobs__without_env_file__command_is_the_old_form(inputs, capsys):
+    """Catches: a changed command for callers that never asked for a settings file."""
+    assert cli(jobs_argv(inputs)) == 0
+    for item in json.loads(capsys.readouterr().out)["jobs"]:
+        assert item["job"]["command"][2].startswith('cd "$PLAYGROUND_REPO" && exec python3 -m playground ')
+
+
+def test_pilot_jobs__env_file__stores_the_absolute_path(inputs, capsys, monkeypatch):
+    env = settings_file(inputs)
+    monkeypatch.chdir(inputs.root)
+    assert cli(jobs_argv(inputs, "--env-file", "env")) == 0
+    assert str(env) in job_shell(json.loads(capsys.readouterr().out))
+
+
+def test_pilot_jobs__generated_prefix__empty_environment_sees_all_eight_settings(inputs, capsys):
+    """Catches: a loader that needs the login environment, drops a setting, or runs file content."""
+    import subprocess
+
+    marker = inputs.root / "ran"
+    env = settings_file(inputs, extra=f"touch {marker}\nPLAYGROUND_REPO_EXTRA=x\nX=$(touch {marker})\n")
+    # Lines the loader must not accept are rejected up front; test the loader on a file that
+    # gained them after generation by writing them in once the job exists.
+    clean = settings_file(inputs, name="clean")
+    assert cli(jobs_argv(inputs, "--env-file", str(clean))) == 0
+    shell = job_shell(json.loads(capsys.readouterr().out))
+    prefix = shell.split(" && cd ", 1)[0]
+    tampered = Path(clean)
+    tampered.write_text(env.read_text())
+    probe = prefix + " && " + " ".join(f'printf "%s\\n" "${k}";' for k in SETTINGS)
+    result = subprocess.run(
+        ["/bin/zsh", "-c", probe], env={}, capture_output=True, text=True, timeout=20, check=False
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.split("\n")[:8] == list(SETTINGS.values())
+    assert not marker.exists()
+
+
+def test_pilot_jobs__generated_command__runs_with_an_empty_environment(inputs, capsys):
+    """Catches: a job whose own shell cannot find the repo or pass the settings to pilot-arm."""
+    import subprocess
+
+    env = settings_file(inputs)
+    assert cli(jobs_argv(inputs, "--env-file", str(env))) == 0
+    shell = job_shell(json.loads(capsys.readouterr().out))
+    body = shell.split(" && exec ", 1)[0] + ' && printf "%s" "$PWD" "$PLAYGROUND_HERMES_ENDPOINT"'
+    result = subprocess.run(
+        ["/bin/zsh", "-c", body], env={}, capture_output=True, text=True, timeout=20, check=False
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == str(REPO.resolve()) + SETTINGS["PLAYGROUND_HERMES_ENDPOINT"]
+
+
+def test_pilot_jobs__missing_repo_setting__job_stops_before_exec(inputs, capsys):
+    """Catches: a job that changes into the wrong directory when the file lacks the repo."""
+    import subprocess
+
+    partial = {k: v for k, v in SETTINGS.items() if k != "PLAYGROUND_REPO"}
+    env = settings_file(inputs, partial)
+    assert cli(jobs_argv(inputs, "--env-file", str(env))) == 0
+    shell = job_shell(json.loads(capsys.readouterr().out)).replace(" python3 -m playground", " echo ran #", 1)
+    result = subprocess.run(
+        ["/bin/zsh", "-c", shell], env={}, capture_output=True, text=True, timeout=20, check=False
+    )
+    assert result.returncode != 0 and "ran" not in result.stdout
+
+
+@pytest.mark.parametrize(
+    "extra, message",
+    [
+        ("PLAYGROUND_SECRET=abc\n", "expected KEY=VALUE"),
+        ("not a setting line\n", "expected KEY=VALUE"),
+        ("PLAYGROUND_RECORDS=/other\n", "set twice"),
+        ("export PLAYGROUND_REPO=/x\n", "expected KEY=VALUE"),
+    ],
+)
+def test_env_file__bad_line__refused_before_any_job_is_written(inputs, extra, message):
+    env = settings_file(inputs, extra=extra)
+    with pytest.raises(ValueError, match=message):
+        cli(jobs_argv(inputs, "--env-file", str(env)))
+    assert not (inputs.records / "pilot-jobs").exists()
+
+
+@pytest.mark.parametrize(
+    "value, message",
+    [
+        ('"/quoted/path"', "no quotes"),
+        ("/path/$(touch x)'", "no quotes"),
+        ("", "plain value"),
+        ("relative/path", "absolute path"),
+    ],
+)
+def test_env_file__bad_value__refused(inputs, value, message):
+    env = settings_file(inputs, {**SETTINGS, "PLAYGROUND_RECORDS": value})
+    with pytest.raises(ValueError, match=message):
+        cli(jobs_argv(inputs, "--env-file", str(env)))
+
+
+def test_env_file__endpoint_must_be_a_url(inputs):
+    env = settings_file(inputs, {**SETTINGS, "PLAYGROUND_HERMES_ENDPOINT": "/not/a/url"})
+    with pytest.raises(ValueError, match="http URL"):
+        cli(jobs_argv(inputs, "--env-file", str(env)))
+
+
+@pytest.mark.parametrize("mode", [0o666, 0o662, 0o626, 0o664])
+def test_env_file__writable_by_others__refused(inputs, mode):
+    """Catches: a settings file another user or group can rewrite before a night job reads it."""
+    env = settings_file(inputs, mode=mode)
+    with pytest.raises(ValueError, match="not be writable"):
+        cli(jobs_argv(inputs, "--env-file", str(env)))
+
+
+def test_env_file__group_readable_but_not_writable__accepted(inputs, capsys):
+    env = settings_file(inputs, mode=0o644)
+    assert cli(jobs_argv(inputs, "--env-file", str(env))) == 0
+
+
+def test_env_file__symlink__refused(inputs):
+    """Catches: a link that points the job at a file this check never saw."""
+    real = settings_file(inputs, name="real")
+    link = inputs.root / "link"
+    link.symlink_to(real)
+    with pytest.raises(ValueError, match="not a link"):
+        cli(jobs_argv(inputs, "--env-file", str(link)))
+
+
+def test_env_file__missing_or_directory__refused(inputs):
+    with pytest.raises(ValueError, match="cannot be read"):
+        cli(jobs_argv(inputs, "--env-file", str(inputs.root / "absent")))
+    with pytest.raises(ValueError, match="regular file"):
+        cli(jobs_argv(inputs, "--env-file", str(inputs.root)))
+
+
+def test_env_file__owned_by_someone_else__refused(inputs, monkeypatch):
+    env = settings_file(inputs)
+    monkeypatch.setattr(os, "getuid", lambda: os.stat(env).st_uid + 1)
+    with pytest.raises(ValueError, match="owned by the current user"):
+        cli(jobs_argv(inputs, "--env-file", str(env)))
+
+
+def test_env_file__fills_unset_options_and_flags_still_win(inputs, capsys, monkeypatch):
+    """Catches: a settings file that overrides a flag, or a generator that ignores the file."""
+    monkeypatch.setenv("PLAYGROUND_RECORDS", str(inputs.root / "from-environment"))
+    file_records = inputs.root / "from-file"
+    file_records.mkdir(mode=0o700)
+    env = settings_file(inputs, {**SETTINGS, "PLAYGROUND_RECORDS": str(file_records)})
+    argv = jobs_argv(inputs, "--env-file", str(env))
+    flag = argv.index("--records")
+    without_flag = argv[:flag] + argv[flag + 2 :]
+    assert cli(without_flag) == 0
+    capsys.readouterr()
+    assert (file_records / "pilot-jobs").is_dir()
+    assert not (inputs.root / "from-environment").exists()
+    assert cli(argv) == 0  # the explicit --records flag still names the original records
+    assert any((inputs.records / "pilot-jobs").iterdir())
+
+
+def test_env_file__pilot_arm_defaults_come_from_the_file(inputs):
+    """Catches: pilot-arm ignoring --env-file while pilot-jobs honours it."""
+    from playground.pilot import resolve_settings
+
+    env = settings_file(inputs)
+    args = parser().parse_args(
+        [
+            "pilot-arm", "--arm", "solo", "--brief-file", "b", "--brief-sha256", "0", "--seed", "s",
+            "--approval-reference", "r", "--ollama-version", VERSION, "--env-file", str(env),
+            "--hermes-key-file", "/flag/key",
+        ]
+    )  # fmt: skip
+    resolve_settings(args)
+    assert args.records == Path(SETTINGS["PLAYGROUND_RECORDS"])
+    assert args.nightshift_checkout == Path(SETTINGS["PLAYGROUND_NIGHTSHIFT_CHECKOUT"])
+    assert args.browser_config == Path(SETTINGS["PLAYGROUND_BROWSER_CONFIG"])
+    assert args.profile_source == Path(SETTINGS["PLAYGROUND_PROFILE_SOURCE"])
+    assert args.hermes_endpoint == SETTINGS["PLAYGROUND_HERMES_ENDPOINT"]
+    assert args.hermes_key_file == Path("/flag/key")

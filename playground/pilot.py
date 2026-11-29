@@ -58,6 +58,30 @@ TOOL_CALLS = 200
 REPAIR_ROUNDS = {"single": 0, "solo": 1, "full": 1}
 assert REVIEWER in PILOT_REVIEWER_MODELS
 
+# The eight plain settings a night job needs. The one settings file may hold
+# these and nothing else; no secret belongs in it (the key stays in its own file).
+ENV_KEYS = (
+    "PLAYGROUND_REPO",
+    "PLAYGROUND_RECORDS",
+    "PLAYGROUND_NIGHTSHIFT_CHECKOUT",
+    "PLAYGROUND_NIGHTSHIFT_CONFIG",
+    "PLAYGROUND_BROWSER_CONFIG",
+    "PLAYGROUND_PROFILE_SOURCE",
+    "PLAYGROUND_HERMES_ENDPOINT",
+    "PLAYGROUND_HERMES_KEY_FILE",
+)
+# Command-line option -> its setting, for the options that have one.
+SETTING_OPTIONS = {
+    "records": "PLAYGROUND_RECORDS",
+    "nightshift_checkout": "PLAYGROUND_NIGHTSHIFT_CHECKOUT",
+    "nightshift_config": "PLAYGROUND_NIGHTSHIFT_CONFIG",
+    "browser_config": "PLAYGROUND_BROWSER_CONFIG",
+    "profile_source": "PLAYGROUND_PROFILE_SOURCE",
+    "hermes_endpoint": "PLAYGROUND_HERMES_ENDPOINT",
+    "hermes_key_file": "PLAYGROUND_HERMES_KEY_FILE",
+}
+URL_KEYS = {"PLAYGROUND_HERMES_ENDPOINT"}
+
 
 @dataclass
 class Environment:
@@ -72,7 +96,14 @@ class Environment:
     tools: object  # callable(workspace) -> confined page tools
 
 
+ENV_FILE_HELP = (
+    "settings file of PLAYGROUND_* lines; fills any option left unset, and each "
+    "generated job loads it before it starts"
+)
+
+
 def add_arm_arguments(parser):
+    parser.add_argument("--env-file", type=Path, default=None, help=ENV_FILE_HELP)
     parser.add_argument("--arm", required=True, choices=ARMS)
     parser.add_argument("--brief-file", type=Path, required=True)
     parser.add_argument("--brief-sha256", required=True, help="the brief's approved hash")
@@ -81,33 +112,101 @@ def add_arm_arguments(parser):
     parser.add_argument("--approval-reference", required=True, help="captain approval, recorded verbatim")
     parser.add_argument("--ollama-version", required=True, help="the one pinned Ollama version to accept")
     parser.add_argument("--ollama-endpoint", default=DEFAULT_ENDPOINT)
-    parser.add_argument("--records", type=Path, default=os.environ.get("PLAYGROUND_RECORDS"))
-    parser.add_argument(
-        "--nightshift-checkout", type=Path, default=os.environ.get("PLAYGROUND_NIGHTSHIFT_CHECKOUT")
-    )
-    parser.add_argument(
-        "--nightshift-config", type=Path, default=os.environ.get("PLAYGROUND_NIGHTSHIFT_CONFIG")
-    )
-    parser.add_argument("--browser-config", type=Path, default=os.environ.get("PLAYGROUND_BROWSER_CONFIG"))
-    parser.add_argument("--profile-source", type=Path, default=os.environ.get("PLAYGROUND_PROFILE_SOURCE"))
-    parser.add_argument("--hermes-endpoint", default=os.environ.get("PLAYGROUND_HERMES_ENDPOINT"))
-    parser.add_argument("--hermes-key-file", type=Path, default=os.environ.get("PLAYGROUND_HERMES_KEY_FILE"))
+    parser.add_argument("--records", type=Path, default=None)
+    parser.add_argument("--nightshift-checkout", type=Path, default=None)
+    parser.add_argument("--nightshift-config", type=Path, default=None)
+    parser.add_argument("--browser-config", type=Path, default=None)
+    parser.add_argument("--profile-source", type=Path, default=None)
+    parser.add_argument("--hermes-endpoint", default=None)
+    parser.add_argument("--hermes-key-file", type=Path, default=None)
 
 
 def add_jobs_arguments(parser):
+    parser.add_argument("--env-file", type=Path, default=None, help=ENV_FILE_HELP)
     parser.add_argument("--brief-file", type=Path, required=True)
     parser.add_argument("--task", required=True, help="short task name used in job ids")
     parser.add_argument("--theme", default="diagnostician pilot")
     parser.add_argument("--approval-reference", required=True, help="captain approval, recorded verbatim")
     parser.add_argument("--ollama-version", required=True, help="the one pinned Ollama version to accept")
-    parser.add_argument("--records", type=Path, default=os.environ.get("PLAYGROUND_RECORDS"))
+    parser.add_argument("--records", type=Path, default=None)
     parser.add_argument("--submit", action="store_true", help="submit through python3 -m nightshift.submit")
-    parser.add_argument(
-        "--nightshift-checkout", type=Path, default=os.environ.get("PLAYGROUND_NIGHTSHIFT_CHECKOUT")
+    parser.add_argument("--nightshift-checkout", type=Path, default=None)
+    parser.add_argument("--nightshift-config", type=Path, default=None)
+
+
+def read_env_file(path):
+    """Validate the settings file and return its absolute path and settings.
+
+    A regular file (not a link) owned by this user that nobody else can write,
+    holding only KEY=VALUE lines for the eight PLAYGROUND_ names. Values are
+    literal text: no quotes, no expansion. Comments and blank lines are fine.
+    """
+    path = Path(os.path.abspath(os.path.expanduser(path)))
+    try:
+        info = path.lstat()
+    except OSError as exc:
+        raise ValueError(f"env file {path} cannot be read: {exc.strerror}") from None
+    if stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode):
+        raise ValueError(f"env file {path} must be a regular file, not a link")
+    if info.st_uid != os.getuid():
+        raise ValueError(f"env file {path} must be owned by the current user")
+    if stat.S_IMODE(info.st_mode) & 0o022:
+        raise ValueError(f"env file {path} must not be writable by group or others")
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise ValueError(f"env file {path} cannot be read as text: {exc}") from None
+    settings = {}
+    for number, line in enumerate(text.splitlines(), 1):
+        where = f"env file {path} line {number}"
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        key, separator, value = line.partition("=")
+        if not separator or key not in ENV_KEYS:
+            raise ValueError(f"{where}: expected KEY=VALUE with KEY one of {', '.join(ENV_KEYS)}")
+        if key in settings:
+            raise ValueError(f"{where}: {key} is set twice")
+        if not value or any(ord(c) < 32 or ord(c) == 127 or c in "'\"" for c in value):
+            raise ValueError(f"{where}: {key} needs a plain value with no quotes or control characters")
+        if key in URL_KEYS:
+            if not value.startswith(("http://", "https://")):
+                raise ValueError(f"{where}: {key} must be an http URL")
+        elif not value.startswith("/"):
+            raise ValueError(f"{where}: {key} must be an absolute path")
+        settings[key] = value
+    return path, settings
+
+
+def env_loader(path):
+    """Shell text that exports the file's settings without evaluating any of it.
+
+    Each line is checked against the eight known names and exported as the
+    literal text it holds. Anything else, comments included, is skipped.
+    """
+    names = "|".join(f"{key}=*" for key in ENV_KEYS)
+    return (
+        'while IFS= read -r line || [ -n "$line" ]; do '
+        f'case "$line" in {names}) export "$line";; esac; '
+        f"done < {shlex.quote(str(path))}"
     )
-    parser.add_argument(
-        "--nightshift-config", type=Path, default=os.environ.get("PLAYGROUND_NIGHTSHIFT_CONFIG")
-    )
+
+
+def resolve_settings(args):
+    """Fill options left unset: the settings file first, then the PLAYGROUND_ environment.
+
+    Command-line flags always win. A file given by --env-file is validated here,
+    so a bad file stops the command before it does any work.
+    """
+    file_settings = {}
+    if args.env_file is not None:
+        args.env_file, file_settings = read_env_file(args.env_file)
+    for option, key in SETTING_OPTIONS.items():
+        if not hasattr(args, option) or getattr(args, option) is not None:
+            continue
+        value = file_settings.get(key) or os.environ.get(key)
+        if value is not None and option != "hermes_endpoint":
+            value = Path(value)
+        setattr(args, option, value)
 
 
 def _slug(value):
@@ -337,6 +436,13 @@ def render_jobs(args, records):
     elif copy.read_text() != brief:
         raise ValueError("private brief copy differs from its hash")
     builder = BUILDER_IDENTITIES[BUILDER].model
+    if args.env_file is None:
+        prefix = 'cd "$PLAYGROUND_REPO"'
+    else:
+        prefix = (
+            env_loader(args.env_file)
+            + ' && cd "${PLAYGROUND_REPO:?PLAYGROUND_REPO is not set in the env file}"'
+        )
     jobs = []
     for arm in ARMS:
         seed = f"{task}-{arm}-{secrets.token_hex(8)}"
@@ -365,7 +471,7 @@ def render_jobs(args, records):
         job = {
             "project": "pascals-playground",
             "id": f"pilot-{task}-{arm}",
-            "command": ["/bin/zsh", "-lc", 'cd "$PLAYGROUND_REPO" && exec ' + shlex.join(argv)],
+            "command": ["/bin/zsh", "-lc", prefix + " && exec " + shlex.join(argv)],
             "duration_cap_min": JOB_CAP_MINUTES,
             "estimate_min": ARM_SECONDS // 60,
             "peak_gb": PEAK_GIB,
@@ -414,6 +520,7 @@ def submit_jobs(paths, checkout, config, *, runner=subprocess.run):
 
 
 def main(args, env=None, *, runner=subprocess.run):
+    resolve_settings(args)
     _require(args, ["records"])
     records = Records(args.records, REPOSITORY)
     if args.command == "pilot-arm":

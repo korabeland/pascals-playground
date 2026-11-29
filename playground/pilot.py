@@ -97,13 +97,11 @@ class Environment:
 
 
 ENV_FILE_HELP = (
-    "settings file of PLAYGROUND_* lines; fills any option left unset, and each "
-    "generated job loads it before it starts"
+    "settings file of PLAYGROUND_* lines; each generated job loads it before it starts"
 )
 
 
 def add_arm_arguments(parser):
-    parser.add_argument("--env-file", type=Path, default=None, help=ENV_FILE_HELP)
     parser.add_argument("--arm", required=True, choices=ARMS)
     parser.add_argument("--brief-file", type=Path, required=True)
     parser.add_argument("--brief-sha256", required=True, help="the brief's approved hash")
@@ -192,13 +190,9 @@ def env_loader(path):
 
 
 def resolve_settings(args):
-    """Fill options left unset: the settings file first, then the PLAYGROUND_ environment.
-
-    Command-line flags always win. A file given by --env-file is validated here,
-    so a bad file stops the command before it does any work.
-    """
+    """Fill unset options from pilot-jobs' file, then the PLAYGROUND_ environment."""
     file_settings = {}
-    if args.env_file is not None:
+    if args.command == "pilot-jobs" and args.env_file is not None:
         args.env_file, file_settings = read_env_file(args.env_file)
     for option, key in SETTING_OPTIONS.items():
         if not hasattr(args, option) or getattr(args, option) is not None:

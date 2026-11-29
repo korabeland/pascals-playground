@@ -137,13 +137,13 @@ The settings are:
 
 ### The settings file
 
-`--env-file <path>` (on `pilot-jobs` and `pilot-arm`) names a plain file such as
+`pilot-jobs --env-file <path>` names a plain file such as
 `~/.config/playground/env`. It holds `KEY=VALUE` lines for the eight names
 above, plus comments (`#`) and blank lines. Values are literal text: no quotes,
 no `$` expansion. Paths must be absolute and the Hermes endpoint must be an
 `http` URL. It holds no secret; the Hermes key stays in its own key file.
 
-Both commands refuse the file, with a message that names it, unless it:
+The command refuses the file, with a message that names it, unless it:
 
 - exists and is a regular file, not a symbolic link;
 - is owned by the current user;
@@ -157,9 +157,9 @@ text. The job stops if the file is gone or `PLAYGROUND_REPO` is unset. The
 file is read again each night, so later edits apply to jobs already queued; the
 shell loader still accepts only the eight names.
 
-Both commands also take any option left unset from this file, ahead of the
-`PLAYGROUND_` environment. An explicit command-line flag always wins. Without
-`--env-file`, generated jobs are the same as before.
+The generated job shell loads these settings before starting `pilot-arm`. The
+arm command uses its explicit flags first, then the `PLAYGROUND_` environment.
+Without `--env-file`, generated jobs are the same as before.
 
 The key file must be outside the repository and outside `~/.hermes`. The
 command never reads the Hermes home, its `.env` file or a credential store.

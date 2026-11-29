@@ -931,22 +931,13 @@ def test_env_file__fills_unset_options_and_flags_still_win(inputs, capsys, monke
     assert any((inputs.records / "pilot-jobs").iterdir())
 
 
-def test_env_file__pilot_arm_defaults_come_from_the_file(inputs):
-    """Catches: pilot-arm ignoring --env-file while pilot-jobs honours it."""
-    from playground.pilot import resolve_settings
-
-    env = settings_file(inputs)
-    args = parser().parse_args(
-        [
-            "pilot-arm", "--arm", "solo", "--brief-file", "b", "--brief-sha256", "0", "--seed", "s",
-            "--approval-reference", "r", "--ollama-version", VERSION, "--env-file", str(env),
-            "--hermes-key-file", "/flag/key",
-        ]
-    )  # fmt: skip
-    resolve_settings(args)
-    assert args.records == Path(SETTINGS["PLAYGROUND_RECORDS"])
-    assert args.nightshift_checkout == Path(SETTINGS["PLAYGROUND_NIGHTSHIFT_CHECKOUT"])
-    assert args.browser_config == Path(SETTINGS["PLAYGROUND_BROWSER_CONFIG"])
-    assert args.profile_source == Path(SETTINGS["PLAYGROUND_PROFILE_SOURCE"])
-    assert args.hermes_endpoint == SETTINGS["PLAYGROUND_HERMES_ENDPOINT"]
-    assert args.hermes_key_file == Path("/flag/key")
+def test_pilot_arm__rejects_env_file_option(capsys):
+    with pytest.raises(SystemExit):
+        cli(
+            [
+                "pilot-arm", "--arm", "solo", "--brief-file", "b", "--brief-sha256", "0",
+                "--seed", "s", "--approval-reference", "r", "--ollama-version", VERSION,
+                "--env-file", "settings",
+            ]
+        )
+    assert "unrecognized arguments: --env-file settings" in capsys.readouterr().err

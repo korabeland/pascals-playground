@@ -141,7 +141,7 @@ The settings are:
 `~/.config/playground/env`. It holds `KEY=VALUE` lines for the eight names
 above, plus comments (`#`) and blank lines. Values are literal text: no quotes,
 no `$` expansion. Paths must be absolute and the Hermes endpoint must be an
-`http` URL. It holds no secret; the Hermes key stays in its own key file.
+`http` or `https` URL. It holds no secret; the Hermes key stays in its own key file.
 
 The command refuses the file, with a message that names it, unless it:
 

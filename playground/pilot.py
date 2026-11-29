@@ -96,9 +96,7 @@ class Environment:
     tools: object  # callable(workspace) -> confined page tools
 
 
-ENV_FILE_HELP = (
-    "settings file of PLAYGROUND_* lines; each generated job loads it before it starts"
-)
+ENV_FILE_HELP = "settings file of PLAYGROUND_* lines; each generated job loads it before it starts"
 
 
 def add_arm_arguments(parser):

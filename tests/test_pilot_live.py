@@ -935,9 +935,21 @@ def test_pilot_arm__rejects_env_file_option(capsys):
     with pytest.raises(SystemExit):
         cli(
             [
-                "pilot-arm", "--arm", "solo", "--brief-file", "b", "--brief-sha256", "0",
-                "--seed", "s", "--approval-reference", "r", "--ollama-version", VERSION,
-                "--env-file", "settings",
+                "pilot-arm",
+                "--arm",
+                "solo",
+                "--brief-file",
+                "b",
+                "--brief-sha256",
+                "0",
+                "--seed",
+                "s",
+                "--approval-reference",
+                "r",
+                "--ollama-version",
+                VERSION,
+                "--env-file",
+                "settings",
             ]
         )
     assert "unrecognized arguments: --env-file settings" in capsys.readouterr().err

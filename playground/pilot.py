@@ -350,6 +350,8 @@ def render_jobs(args, records):
             arm,
             "--brief-file",
             str(copy),
+            "--records",
+            str(records.root),
             "--brief-sha256",
             sha,
             "--theme",

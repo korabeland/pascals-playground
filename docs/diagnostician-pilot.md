@@ -143,7 +143,7 @@ with one block per arm:
 | `final_passes`, `final_pass_rate` | all passes, first draft or repair |
 | `newly_broken_checks`, `repair_rounds_with_new_breaks` | checks that passed in the first draft and failed after the repair |
 | `seconds_per_pass` | the decided attempts' seconds divided by their passes |
-| `swap_seconds` | total unload and reload seconds |
+| `swap_seconds` | time spent checking reviewer absence before builder calls, plus unload and reload steps around reviewer calls |
 | `setup_failures`, `operational_aborts` | counted, but kept out of every rate |
 
 The single arm has no repair round, so its first-repair pass rate is zero by

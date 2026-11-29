@@ -17,7 +17,7 @@ from playground.gates import EASTERN, Stop
 from playground.records import Records
 from playground.review import ModelTurn, ReviewLoop
 from playground.runner import Services, run_attempt
-from playground.scoring import score, task_identity
+from playground.scoring import SWAP_FIELDS, score, task_identity
 
 REPO = Path(__file__).resolve().parents[1]
 NOW = datetime(2026, 11, 4, 15, tzinfo=timezone.utc)
@@ -566,6 +566,29 @@ def test_scoring__pilot_first_repair_pass_rate_per_arm():
     assert (full["repair_rounds_with_new_breaks"], full["newly_broken_checks"]) == (1, 1)
     assert full["swap_seconds"] == 34
     assert full["seconds_per_pass"] == 1200
+
+
+def test_scoring__pilot_swap_seconds_include_residency_checks_once(pilot_rig):
+    solo_record = pilot_rig(arm="solo", builder=learns_from_failures, attempt_id="solo-residency")
+    full_record = pilot_rig(arm="full", attempt_id="full-residency")
+    (group,) = score([solo_record, full_record])["pilot"]
+
+    def residency_seconds(record):
+        return sum(
+            event["data"]["reviewer_unload_seconds"]
+            for event in record["log"]
+            if event["kind"] == "reviewer_residency"
+        )
+
+    solo = group["arms"]["solo"]
+    full = group["arms"]["full"]
+    assert residency_seconds(solo_record) > 0
+    assert solo["swap_seconds"] == residency_seconds(solo_record)
+    full_round_swaps = sum(
+        sum((entry.get("swap") or {}).get(name) or 0 for name in SWAP_FIELDS)
+        for entry in full_record["review"]["rounds"]
+    )
+    assert full["swap_seconds"] == pytest.approx(residency_seconds(full_record) + full_round_swaps)
 
 
 def test_scoring__pilot_and_open_ended_arms_stay_apart():

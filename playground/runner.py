@@ -138,13 +138,19 @@ class Attempt:
             except Stop:
                 self.emit(
                     "reviewer_residency",
-                    {"confirmed": False, "seconds": self.services.clock.monotonic() - started},
+                    {
+                        "confirmed": False,
+                        "reviewer_unload_seconds": self.services.clock.monotonic() - started,
+                    },
                 )
                 raise
             except Exception as exc:
                 self.emit(
                     "reviewer_residency",
-                    {"confirmed": False, "seconds": self.services.clock.monotonic() - started},
+                    {
+                        "confirmed": False,
+                        "reviewer_unload_seconds": self.services.clock.monotonic() - started,
+                    },
                 )
                 raise Stop("reviewer_residency_unproven", "setup_failure") from exc
             self.emit("reviewer_residency", {"confirmed": True, **evidence})

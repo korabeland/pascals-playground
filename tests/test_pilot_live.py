@@ -652,8 +652,9 @@ def jobs_argv(inputs, *extra):
     ]
 
 
-def test_pilot_jobs__three_arms_same_budget_models_and_peak(inputs, capsys):
+def test_pilot_jobs__three_arms_same_budget_models_and_peak(inputs, capsys, monkeypatch):
     """Catches: arms with unequal budgets, a full arm missing its reviewer, or shared seeds."""
+    monkeypatch.setenv("PLAYGROUND_RECORDS", str(inputs.root / "different-records"))
     assert cli(jobs_argv(inputs)) == 0
     output = json.loads(capsys.readouterr().out)
     assert output["submitted"] is False
@@ -678,6 +679,7 @@ def test_pilot_jobs__three_arms_same_budget_models_and_peak(inputs, capsys):
         assert argv[:3] == ["python3", "-m", "playground"]
         args = parser().parse_args(argv[3:])
         assert args.arm == arm and args.seed == item["seed"]
+        assert args.records == inputs.records
         assert args.approval_reference == REFERENCE and args.ollama_version == VERSION
         copy = Path(args.brief_file)
         assert copy.read_text() == inputs.brief.read_text()

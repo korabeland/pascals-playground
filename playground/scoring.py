@@ -190,6 +190,10 @@ def _pilot_arm(records):
         for entry in (record.get("review") or {}).get("rounds", []):
             swap = entry.get("swap") or {}
             swap_seconds += sum(swap.get(name) or 0 for name in SWAP_FIELDS)
+        for event in record.get("log", []):
+            if event.get("kind") == "reviewer_residency":
+                timing = event.get("data", {})
+                swap_seconds += timing.get("reviewer_unload_seconds", timing.get("seconds", 0)) or 0
     for record in decided:
         rounds = (record.get("review") or {}).get("rounds", [])
         if not rounds:

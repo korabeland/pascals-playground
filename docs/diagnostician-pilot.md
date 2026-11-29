@@ -96,7 +96,7 @@ any reading older than five seconds, and a failed read leaves no reading.
 ```sh
 python3 -m playground pilot-jobs --brief-file <private brief file> --task <short name> \
   --approval-reference '<captain approval text>' --ollama-version <pin> \
-  --records <private records dir> \
+  --records <private records dir> [--env-file <settings file>] \
   [--submit --nightshift-checkout <dir> --nightshift-config <nightshift.toml>]
 ```
 
@@ -117,7 +117,12 @@ Each job runs `python3 -m playground pilot-arm` for one arm. Its declared values
 | `models` | the 27B; the full arm also names the 9B |
 | `priority` | `playground`, with `on_preempt = "kill-safe"` |
 
-Each job runs through `/bin/zsh -lc`. The login shell must define:
+Each job runs through `/bin/zsh -lc`. Without `--env-file`, the login shell
+must define the eight settings below. With `--env-file`, the job reads them
+from that one file instead, so it works with an empty login environment. The
+login shell is not touched.
+
+The settings are:
 
 | Variable | Meaning |
 | --- | --- |
@@ -129,6 +134,32 @@ Each job runs through `/bin/zsh -lc`. The login shell must define:
 | `PLAYGROUND_PROFILE_SOURCE` | the frozen Playground profile folder that P5 uses; each attempt stages a new private copy |
 | `PLAYGROUND_HERMES_ENDPOINT` | the loopback Hermes URL ending in `/p/playground` |
 | `PLAYGROUND_HERMES_KEY_FILE` | a file readable only by its owner, holding the Playground profile's API key |
+
+### The settings file
+
+`pilot-jobs --env-file <path>` names a plain file such as
+`~/.config/playground/env`. It holds `KEY=VALUE` lines for the eight names
+above, plus comments (`#`) and blank lines. Values are literal text: no quotes,
+no `$` expansion. Paths must be absolute and the Hermes endpoint must be an
+`http` or `https` URL. It holds no secret; the Hermes key stays in its own key file.
+
+The command refuses the file, with a message that names it, unless it:
+
+- exists and is a regular file, not a symbolic link;
+- is owned by the current user;
+- is not writable by group or others;
+- has only the eight names, each at most once, and no other kind of line.
+
+The job stores the file's absolute path. Before it changes into
+`$PLAYGROUND_REPO`, the job's shell reads the file line by line. It exports a
+line only if it starts with one of the eight names, and it never evaluates the
+text. The job stops if the file is gone or `PLAYGROUND_REPO` is unset. The
+file is read again each night, so later edits apply to jobs already queued; the
+shell loader still accepts only the eight names.
+
+The generated job shell loads these settings before starting `pilot-arm`. The
+arm command uses its explicit flags first, then the `PLAYGROUND_` environment.
+Without `--env-file`, generated jobs are the same as before.
 
 The key file must be outside the repository and outside `~/.hermes`. The
 command never reads the Hermes home, its `.env` file or a credential store.
@@ -171,7 +202,11 @@ Nightshift configuration, schedule or launchd job.
    does not, every full-arm attempt stops with `builder_residency_unproven`
    before the 9B request.
 3. Confirm the Ollama version pin.
-4. Read the first night's swap seconds before trusting the arms' timing.
+4. Write the settings file (for example `~/.config/playground/env`) with the
+   eight settings, readable by you and not writable by others, and pass it to
+   `pilot-jobs --env-file`. Without it, define the eight settings in the login
+   shell.
+5. Read the first night's swap seconds before trusting the arms' timing.
 
 ## Limits
 

@@ -178,7 +178,8 @@ try {
     const inputReplay=async active=>{
       checkWake(await page.evaluate(()=>{window.playgroundTest.reset({seed:42});return window.playgroundState();}));
       if(active){await page.mouse.move(512,384);await page.mouse.move(256,384);await page.mouse.move(768,384);await page.mouse.down();await page.mouse.move(568,384,{steps:10});await page.mouse.up();}
-      const state=await page.evaluate(()=>{window.playgroundTest.advance(1,true);return window.playgroundState();});
+      await page.clock.runFor(250);
+      const state=await page.evaluate(()=>{window.playgroundTest.advance(1.25,true);return window.playgroundState();});
       checkWake(state);
       const rendered=input.rung===1?await page.evaluate(()=>{
         const glyphs=[...document.querySelectorAll('[data-glyph]')];

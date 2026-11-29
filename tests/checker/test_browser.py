@@ -42,11 +42,11 @@ def factory(tmp_path_factory):
     parent = None
     serial = 0
 
-    def create(rung, case=None):
+    def create(rung, case=None, fixture=None):
         nonlocal serial
         serial += 1
         bundle = base / f"candidate-{serial}"
-        shutil.copytree(FIXTURES / "known-good" / GOOD[rung], bundle)
+        shutil.copytree(fixture or FIXTURES / "known-good" / GOOD[rung], bundle)
         if rung == 3 and parent:
             shutil.copytree(parent.bundle, bundle / "parent")
         now = datetime(2026, 11, 5, 16, tzinfo=timezone.utc)
@@ -497,3 +497,50 @@ def test_browser__state_never_returns__candidate_timeout_is_charged_as_failure(f
     assert result["status"] == "failed"
     assert result["findings"] == ["C7.timeout"]
     assert result["completed"] and result["browser_reaped"]
+
+
+TIMING = FIXTURES / "input-timing"
+OLD_REPLAY = "window.playgroundTest.advance(1,true)"
+NEW_REPLAY = "await page.clock.runFor(250);\n      const state=await page.evaluate(()=>{window.playgroundTest.advance(1.25,true)"
+
+
+@pytest.fixture
+def old_timing(tmp_path, monkeypatch):
+    """The checker with the previous replay timing: 1 s of simulation, no browser time."""
+    import playground.checker as checker_module
+
+    copy = tmp_path / "checker-before-timing-fix"
+    shutil.copytree(checker_module.SCRIPT.parent, copy, ignore=shutil.ignore_patterns("__pycache__", "*.py"))
+    script = copy / "run.mjs"
+    source = script.read_text()
+    script.write_text(source.replace(NEW_REPLAY, "const state=await page.evaluate(()=>{" + OLD_REPLAY))
+    monkeypatch.setattr(checker_module, "SCRIPT", script)
+
+
+def calibrate_timing_page(factory, name):
+    checker = factory(0, fixture=TIMING / name)
+    assert checker.setup(), checker.last_result
+    return checker.calibrate()
+
+
+@pytest.mark.parametrize("name", ["rung0-eased-simulation-clock", "rung0-eased-animation-frame"])
+def test_browser__eased_pages_at_old_timing__fail_mouse_response(factory, old_timing, name):
+    result = calibrate_timing_page(factory, name)
+    assert result["status"] == "failed", result
+    assert result["findings"] == ["C6.no_mouse_response"], result
+
+
+@pytest.mark.parametrize("name", ["rung0-eased-simulation-clock", "rung0-eased-animation-frame"])
+def test_browser__eased_pages_at_new_timing__pass_mouse_response(factory, name):
+    result = calibrate_timing_page(factory, name)
+    assert result["status"] == "passed", result
+    assert result["findings"] == [], result
+
+
+@pytest.mark.parametrize("use_old_timing", [True, False], ids=["old-timing", "new-timing"])
+def test_browser__still_page__fails_mouse_response_at_both_timings(factory, request, use_old_timing):
+    if use_old_timing:
+        request.getfixturevalue("old_timing")
+    result = calibrate_timing_page(factory, "rung0-still")
+    assert result["status"] == "failed", result
+    assert result["findings"] == ["C6.no_mouse_response"], result

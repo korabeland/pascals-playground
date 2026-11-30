@@ -14,6 +14,7 @@ import multiprocessing
 import os
 import shlex
 import stat
+import sys
 import threading
 import time
 import tomllib
@@ -674,7 +675,8 @@ def test_pilot_jobs__three_arms_same_budget_models_and_peak(inputs, capsys, monk
         shell = job["command"][2]
         assert job["command"][:2] == ["/bin/zsh", "-lc"]
         argv = shlex.split(shell.split(" && exec ", 1)[1])
-        assert argv[:3] == ["python3", "-m", "playground"]
+        assert Path(argv[0]).is_absolute()
+        assert argv[:3] == [sys.executable, "-m", "playground"]
         args = parser().parse_args(argv[3:])
         assert args.arm == arm and args.seed == item["seed"]
         assert args.records == inputs.records
@@ -770,16 +772,56 @@ def test_pilot_jobs__env_file__command_loads_the_file_before_the_repo_change(inp
         assert command[:2] == ["/bin/zsh", "-lc"]
         shell = command[2]
         assert shell.index(shlex.quote(str(env))) < shell.index("cd ")
-        assert " && exec python3 -m playground pilot-arm " in shell
+        assert f" && exec {shlex.quote(sys.executable)} -m playground pilot-arm " in shell
         assert "eval" not in shell and "source" not in shell and ". " not in shell.split("&&")[0]
         assert tomllib.loads(Path(item["file"]).read_text())["job"] == item["job"]
 
 
-def test_pilot_jobs__without_env_file__command_is_the_old_form(inputs, capsys):
-    """Catches: a changed command for callers that never asked for a settings file."""
+def test_pilot_jobs__without_env_file__uses_an_absolute_interpreter(inputs, capsys):
+    """Catches: a job command that resolves Python from the login shell's PATH."""
     assert cli(jobs_argv(inputs)) == 0
     for item in json.loads(capsys.readouterr().out)["jobs"]:
-        assert item["job"]["command"][2].startswith('cd "$PLAYGROUND_REPO" && exec python3 -m playground ')
+        assert item["job"]["command"][2].startswith(
+            f'cd "$PLAYGROUND_REPO" && exec {shlex.quote(sys.executable)} -m playground '
+        )
+
+
+def test_pilot_jobs__preserves_symlinked_interpreter_path(inputs, capsys, monkeypatch):
+    interpreter = inputs.root / "python"
+    interpreter.symlink_to(sys.executable)
+    monkeypatch.setattr(sys, "executable", str(interpreter))
+
+    assert cli(jobs_argv(inputs)) == 0
+    for item in json.loads(capsys.readouterr().out)["jobs"]:
+        argv = shlex.split(item["job"]["command"][2].split(" && exec ", 1)[1])
+        assert argv[0] == str(interpreter)
+
+
+def test_pilot_jobs__rejects_nonabsolute_interpreter(inputs, monkeypatch):
+    monkeypatch.setattr(sys, "executable", "python3")
+    with pytest.raises(ValueError, match="absolute path"):
+        cli(jobs_argv(inputs))
+    assert not (inputs.records / "pilot-jobs").exists()
+
+
+def test_pilot_jobs__rejects_nonexecutable_interpreter(inputs, monkeypatch):
+    interpreter = inputs.root / "python"
+    interpreter.write_text("not executable")
+    monkeypatch.setattr(sys, "executable", str(interpreter))
+    with pytest.raises(ValueError, match="executable file"):
+        cli(jobs_argv(inputs))
+    assert not (inputs.records / "pilot-jobs").exists()
+
+
+def test_pilot_jobs__rejects_interpreter_older_than_tomllib(inputs, monkeypatch):
+    interpreter = inputs.root / "old-python"
+    interpreter.write_text('#!/bin/sh\n[ "$1" = "-c" ] || exit 2\nprintf "(3, 10)\\n"\n')
+    interpreter.chmod(0o700)
+    monkeypatch.setattr(sys, "executable", str(interpreter))
+
+    with pytest.raises(ValueError, match="Python 3.11 or newer"):
+        cli(jobs_argv(inputs))
+    assert not (inputs.records / "pilot-jobs").exists()
 
 
 def test_pilot_jobs__env_file__stores_the_absolute_path(inputs, capsys, monkeypatch):
@@ -834,7 +876,9 @@ def test_pilot_jobs__missing_repo_setting__job_stops_before_exec(inputs, capsys)
     partial = {k: v for k, v in SETTINGS.items() if k != "PLAYGROUND_REPO"}
     env = settings_file(inputs, partial)
     assert cli(jobs_argv(inputs, "--env-file", str(env))) == 0
-    shell = job_shell(json.loads(capsys.readouterr().out)).replace(" python3 -m playground", " echo ran #", 1)
+    shell = job_shell(json.loads(capsys.readouterr().out)).replace(
+        f" {shlex.quote(sys.executable)} -m playground", " echo ran #", 1
+    )
     result = subprocess.run(
         ["/bin/zsh", "-c", shell], env={}, capture_output=True, text=True, timeout=20, check=False
     )

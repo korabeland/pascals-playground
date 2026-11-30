@@ -125,7 +125,11 @@ def add_jobs_arguments(parser):
     parser.add_argument("--approval-reference", required=True, help="captain approval, recorded verbatim")
     parser.add_argument("--ollama-version", required=True, help="the one pinned Ollama version to accept")
     parser.add_argument("--records", type=Path, default=None)
-    parser.add_argument("--submit", action="store_true", help="submit through python3 -m nightshift.submit")
+    parser.add_argument(
+        "--submit",
+        action="store_true",
+        help="submit through python3 on PATH (Python 3.11+ required)",
+    )
     parser.add_argument("--nightshift-checkout", type=Path, default=None)
     parser.add_argument("--nightshift-config", type=Path, default=None)
 
@@ -206,6 +210,32 @@ def _slug(value):
     if not slug or len(slug) > 48:
         raise SystemExit("--task must name the task in 1 to 48 letters, digits or dashes")
     return slug
+
+
+def _jobs_python():
+    """Check that sys.executable is absolute, executable, and reports Python 3.11+."""
+    executable = sys.executable
+    path = Path(executable)
+    if not path.is_absolute():
+        raise ValueError("pilot job interpreter must be an absolute path")
+    if not path.is_file() or not os.access(path, os.X_OK):
+        raise ValueError("pilot job interpreter must be an executable file")
+    try:
+        result = subprocess.run(
+            [executable, "-c", "import sys; print(sys.version_info[:2])"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise ValueError(f"cannot check pilot job interpreter: {exc}") from None
+    match = re.fullmatch(r"\((\d+),\s*(\d+)\)", result.stdout.strip())
+    if result.returncode != 0 or match is None:
+        raise ValueError("pilot job interpreter must run Python and report its version")
+    if (int(match.group(1)), int(match.group(2))) < (3, 11):
+        raise ValueError("pilot jobs require Python 3.11 or newer for tomllib")
+    return executable
 
 
 def _require(args, names):
@@ -414,6 +444,7 @@ def run_arm(args, env, records):
 
 def render_jobs(args, records):
     """Three jobs for one task: the same cap, estimate and peak; each arm its own seed."""
+    python_executable = _jobs_python()
     brief_path = _private_file(args.brief_file, "brief file")
     brief = brief_path.read_text()
     sha = hashlib.sha256(brief.encode()).hexdigest()
@@ -439,7 +470,7 @@ def render_jobs(args, records):
     for arm in ARMS:
         seed = f"{task}-{arm}-{secrets.token_hex(8)}"
         argv = [
-            "python3",
+            python_executable,
             "-m",
             "playground",
             "pilot-arm",

@@ -97,7 +97,6 @@ any reading older than five seconds, and a failed read leaves no reading.
 python3 -m playground pilot-jobs --brief-file <private brief file> --task <short name> \
   --approval-reference '<captain approval text>' --ollama-version <pin> \
   --records <private records dir> [--env-file <settings file>] \
-  [--python-executable <absolute Python 3.11+ path>] \
   [--submit --nightshift-checkout <dir> --nightshift-config <nightshift.toml>]
 ```
 
@@ -109,10 +108,9 @@ validates it against Nightshift's own rules. Without `--submit`, lab can submit
 the printed files the same way.
 
 Each job runs the absolute Python 3.11+ interpreter that ran `pilot-jobs`:
-`<python executable> -m playground pilot-arm`. Use `--python-executable` to
-select another absolute interpreter. The command refuses interpreters older
-than Python 3.11, which provides the `tomllib` module Nightshift needs. Its
-declared values:
+`<python executable> -m playground pilot-arm`. The command refuses to generate
+jobs when its interpreter is older than Python 3.11, which provides the
+`tomllib` module Nightshift needs. Its declared values:
 
 | Field | Value |
 | --- | --- |

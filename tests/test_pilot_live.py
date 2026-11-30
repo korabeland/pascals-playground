@@ -786,27 +786,6 @@ def test_pilot_jobs__without_env_file__uses_an_absolute_interpreter(inputs, caps
         )
 
 
-def test_pilot_jobs__python_override_must_support_tomllib(inputs, monkeypatch):
-    import playground.pilot as pilot
-
-    monkeypatch.setattr(
-        pilot.subprocess,
-        "run",
-        lambda *args, **kwargs: SimpleNamespace(returncode=0, stdout="Python 3.10.9\\n", stderr=""),
-    )
-    with pytest.raises(ValueError, match="Python 3.11 or newer"):
-        cli(jobs_argv(inputs, "--python-executable", sys.executable))
-    assert not (inputs.records / "pilot-jobs").exists()
-
-
-def test_pilot_jobs__python_override_is_written_as_absolute_path(inputs, capsys):
-    interpreter = Path(sys.executable).resolve()
-    assert cli(jobs_argv(inputs, "--python-executable", str(interpreter))) == 0
-    for item in json.loads(capsys.readouterr().out)["jobs"]:
-        argv = shlex.split(item["job"]["command"][2].split(" && exec ", 1)[1])
-        assert argv[0] == str(interpreter)
-
-
 def test_pilot_jobs__env_file__stores_the_absolute_path(inputs, capsys, monkeypatch):
     env = settings_file(inputs)
     monkeypatch.chdir(inputs.root)

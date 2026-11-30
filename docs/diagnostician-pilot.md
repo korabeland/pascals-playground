@@ -94,7 +94,8 @@ any reading older than five seconds, and a failed read leaves no reading.
 ## Queueing the jobs
 
 ```sh
-python3 -m playground pilot-jobs --brief-file <private brief file> --task <short name> \
+/opt/homebrew/Caskroom/miniforge/base/bin/python3 -m playground pilot-jobs \
+  --brief-file <private brief file> --task <short name> \
   --approval-reference '<captain approval text>' --ollama-version <pin> \
   --records <private records dir> [--env-file <settings file>] \
   [--submit --nightshift-checkout <dir> --nightshift-config <nightshift.toml>]
@@ -162,7 +163,8 @@ shell loader still accepts only the eight names.
 
 The generated job shell loads these settings before starting `pilot-arm`. The
 arm command uses its explicit flags first, then the `PLAYGROUND_` environment.
-Without `--env-file`, generated jobs are the same as before.
+With or without `--env-file`, each job uses the absolute interpreter that ran
+`pilot-jobs`; the option only changes how settings are loaded.
 
 The key file must be outside the repository and outside `~/.hermes`. The
 command never reads the Hermes home, its `.env` file or a credential store.

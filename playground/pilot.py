@@ -212,10 +212,7 @@ def _jobs_python():
     """Return the absolute Python used by each arm after checking its TOML support."""
     if sys.version_info < (3, 11):
         raise ValueError("pilot jobs require Python 3.11 or newer for tomllib")
-    executable = Path(sys.executable).resolve()
-    if not executable.is_absolute():
-        raise ValueError("pilot job interpreter must resolve to an absolute path")
-    return str(executable)
+    return str(Path(sys.executable).resolve())
 
 
 def _require(args, names):

@@ -125,6 +125,12 @@ def add_jobs_arguments(parser):
     parser.add_argument("--approval-reference", required=True, help="captain approval, recorded verbatim")
     parser.add_argument("--ollama-version", required=True, help="the one pinned Ollama version to accept")
     parser.add_argument("--records", type=Path, default=None)
+    parser.add_argument(
+        "--python-executable",
+        type=Path,
+        default=None,
+        help="absolute Python 3.11+ interpreter for generated jobs (defaults to this interpreter)",
+    )
     parser.add_argument("--submit", action="store_true", help="submit through python3 -m nightshift.submit")
     parser.add_argument("--nightshift-checkout", type=Path, default=None)
     parser.add_argument("--nightshift-config", type=Path, default=None)
@@ -206,6 +212,42 @@ def _slug(value):
     if not slug or len(slug) > 48:
         raise SystemExit("--task must name the task in 1 to 48 letters, digits or dashes")
     return slug
+
+
+def _jobs_python(args):
+    """Return the absolute Python used by each arm after checking its TOML support."""
+    requested = getattr(args, "python_executable", None)
+    if requested is None:
+        executable = Path(sys.executable).resolve()
+        version = sys.version_info[:2]
+    else:
+        if not requested.is_absolute():
+            raise ValueError("--python-executable must be an absolute path")
+        try:
+            executable = requested.resolve(strict=True)
+        except OSError as exc:
+            raise ValueError(f"--python-executable cannot be read: {exc}") from None
+        if not executable.is_file() or not os.access(executable, os.X_OK):
+            raise ValueError("--python-executable must name an executable file")
+        try:
+            result = subprocess.run(
+                [str(executable), "--version"],
+                capture_output=True,
+                text=True,
+                timeout=5,
+                check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise ValueError(f"cannot check --python-executable: {exc}") from None
+        match = re.search(r"Python\s+(\d+)\.(\d+)", result.stdout + result.stderr)
+        if result.returncode != 0 or match is None:
+            raise ValueError("--python-executable must run Python and report its version")
+        version = (int(match.group(1)), int(match.group(2)))
+    if version < (3, 11):
+        raise ValueError("pilot jobs require Python 3.11 or newer for tomllib")
+    if not executable.is_absolute():
+        raise ValueError("pilot job interpreter must resolve to an absolute path")
+    return str(executable)
 
 
 def _require(args, names):
@@ -414,6 +456,7 @@ def run_arm(args, env, records):
 
 def render_jobs(args, records):
     """Three jobs for one task: the same cap, estimate and peak; each arm its own seed."""
+    python_executable = _jobs_python(args)
     brief_path = _private_file(args.brief_file, "brief file")
     brief = brief_path.read_text()
     sha = hashlib.sha256(brief.encode()).hexdigest()
@@ -439,7 +482,7 @@ def render_jobs(args, records):
     for arm in ARMS:
         seed = f"{task}-{arm}-{secrets.token_hex(8)}"
         argv = [
-            "python3",
+            python_executable,
             "-m",
             "playground",
             "pilot-arm",

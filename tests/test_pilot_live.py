@@ -14,6 +14,7 @@ import multiprocessing
 import os
 import shlex
 import stat
+import sys
 import threading
 import time
 import tomllib
@@ -674,7 +675,8 @@ def test_pilot_jobs__three_arms_same_budget_models_and_peak(inputs, capsys, monk
         shell = job["command"][2]
         assert job["command"][:2] == ["/bin/zsh", "-lc"]
         argv = shlex.split(shell.split(" && exec ", 1)[1])
-        assert argv[:3] == ["python3", "-m", "playground"]
+        assert Path(argv[0]).is_absolute()
+        assert argv[:3] == [str(Path(sys.executable).resolve()), "-m", "playground"]
         args = parser().parse_args(argv[3:])
         assert args.arm == arm and args.seed == item["seed"]
         assert args.records == inputs.records
@@ -770,16 +772,39 @@ def test_pilot_jobs__env_file__command_loads_the_file_before_the_repo_change(inp
         assert command[:2] == ["/bin/zsh", "-lc"]
         shell = command[2]
         assert shell.index(shlex.quote(str(env))) < shell.index("cd ")
-        assert " && exec python3 -m playground pilot-arm " in shell
+        assert f" && exec {shlex.quote(str(Path(sys.executable).resolve()))} -m playground pilot-arm " in shell
         assert "eval" not in shell and "source" not in shell and ". " not in shell.split("&&")[0]
         assert tomllib.loads(Path(item["file"]).read_text())["job"] == item["job"]
 
 
-def test_pilot_jobs__without_env_file__command_is_the_old_form(inputs, capsys):
-    """Catches: a changed command for callers that never asked for a settings file."""
+def test_pilot_jobs__without_env_file__uses_an_absolute_interpreter(inputs, capsys):
+    """Catches: a job command that resolves Python from the login shell's PATH."""
     assert cli(jobs_argv(inputs)) == 0
     for item in json.loads(capsys.readouterr().out)["jobs"]:
-        assert item["job"]["command"][2].startswith('cd "$PLAYGROUND_REPO" && exec python3 -m playground ')
+        assert item["job"]["command"][2].startswith(
+            f'cd "$PLAYGROUND_REPO" && exec {shlex.quote(str(Path(sys.executable).resolve()))} -m playground '
+        )
+
+
+def test_pilot_jobs__python_override_must_support_tomllib(inputs, monkeypatch):
+    import playground.pilot as pilot
+
+    monkeypatch.setattr(
+        pilot.subprocess,
+        "run",
+        lambda *args, **kwargs: SimpleNamespace(returncode=0, stdout="Python 3.10.9\\n", stderr=""),
+    )
+    with pytest.raises(ValueError, match="Python 3.11 or newer"):
+        cli(jobs_argv(inputs, "--python-executable", sys.executable))
+    assert not (inputs.records / "pilot-jobs").exists()
+
+
+def test_pilot_jobs__python_override_is_written_as_absolute_path(inputs, capsys):
+    interpreter = Path(sys.executable).resolve()
+    assert cli(jobs_argv(inputs, "--python-executable", str(interpreter))) == 0
+    for item in json.loads(capsys.readouterr().out)["jobs"]:
+        argv = shlex.split(item["job"]["command"][2].split(" && exec ", 1)[1])
+        assert argv[0] == str(interpreter)
 
 
 def test_pilot_jobs__env_file__stores_the_absolute_path(inputs, capsys, monkeypatch):
@@ -834,7 +859,9 @@ def test_pilot_jobs__missing_repo_setting__job_stops_before_exec(inputs, capsys)
     partial = {k: v for k, v in SETTINGS.items() if k != "PLAYGROUND_REPO"}
     env = settings_file(inputs, partial)
     assert cli(jobs_argv(inputs, "--env-file", str(env))) == 0
-    shell = job_shell(json.loads(capsys.readouterr().out)).replace(" python3 -m playground", " echo ran #", 1)
+    shell = job_shell(json.loads(capsys.readouterr().out)).replace(
+        f" {shlex.quote(str(Path(sys.executable).resolve()))} -m playground", " echo ran #", 1
+    )
     result = subprocess.run(
         ["/bin/zsh", "-c", shell], env={}, capture_output=True, text=True, timeout=20, check=False
     )

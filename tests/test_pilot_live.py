@@ -797,6 +797,33 @@ def test_pilot_jobs__preserves_symlinked_interpreter_path(inputs, capsys, monkey
         assert argv[0] == str(interpreter)
 
 
+def test_pilot_jobs__rejects_nonabsolute_interpreter(inputs, monkeypatch):
+    monkeypatch.setattr(sys, "executable", "python3")
+    with pytest.raises(ValueError, match="absolute path"):
+        cli(jobs_argv(inputs))
+    assert not (inputs.records / "pilot-jobs").exists()
+
+
+def test_pilot_jobs__rejects_nonexecutable_interpreter(inputs, monkeypatch):
+    interpreter = inputs.root / "python"
+    interpreter.write_text("not executable")
+    monkeypatch.setattr(sys, "executable", str(interpreter))
+    with pytest.raises(ValueError, match="executable file"):
+        cli(jobs_argv(inputs))
+    assert not (inputs.records / "pilot-jobs").exists()
+
+
+def test_pilot_jobs__rejects_interpreter_older_than_tomllib(inputs, monkeypatch):
+    interpreter = inputs.root / "old-python"
+    interpreter.write_text('#!/bin/sh\n[ "$1" = "-c" ] || exit 2\nprintf "(3, 10)\\n"\n')
+    interpreter.chmod(0o700)
+    monkeypatch.setattr(sys, "executable", str(interpreter))
+
+    with pytest.raises(ValueError, match="Python 3.11 or newer"):
+        cli(jobs_argv(inputs))
+    assert not (inputs.records / "pilot-jobs").exists()
+
+
 def test_pilot_jobs__env_file__stores_the_absolute_path(inputs, capsys, monkeypatch):
     env = settings_file(inputs)
     monkeypatch.chdir(inputs.root)

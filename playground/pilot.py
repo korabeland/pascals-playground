@@ -210,9 +210,28 @@ def _slug(value):
 
 def _jobs_python():
     """Return the absolute Python used by each arm after checking its TOML support."""
-    if sys.version_info < (3, 11):
+    executable = sys.executable
+    path = Path(executable)
+    if not path.is_absolute():
+        raise ValueError("pilot job interpreter must be an absolute path")
+    if not path.is_file() or not os.access(path, os.X_OK):
+        raise ValueError("pilot job interpreter must be an executable file")
+    try:
+        result = subprocess.run(
+            [executable, "-c", "import sys; print(sys.version_info[:2])"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise ValueError(f"cannot check pilot job interpreter: {exc}") from None
+    match = re.fullmatch(r"\((\d+),\s*(\d+)\)", result.stdout.strip())
+    if result.returncode != 0 or match is None:
+        raise ValueError("pilot job interpreter must run Python and report its version")
+    if (int(match.group(1)), int(match.group(2))) < (3, 11):
         raise ValueError("pilot jobs require Python 3.11 or newer for tomllib")
-    return sys.executable
+    return executable
 
 
 def _require(args, names):

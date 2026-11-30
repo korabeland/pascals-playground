@@ -110,8 +110,8 @@ the printed files the same way.
 
 Each job runs the absolute Python 3.11+ interpreter that ran `pilot-jobs`:
 `<python executable> -m playground pilot-arm`. The command refuses to generate
-jobs when its interpreter is older than Python 3.11, which provides the
-`tomllib` module Nightshift needs. Its declared values:
+jobs unless that exact path is absolute, executable, and reports Python 3.11+
+with the `tomllib` module Nightshift needs. Its declared values:
 
 | Field | Value |
 | --- | --- |

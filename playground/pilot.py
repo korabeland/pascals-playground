@@ -125,7 +125,11 @@ def add_jobs_arguments(parser):
     parser.add_argument("--approval-reference", required=True, help="captain approval, recorded verbatim")
     parser.add_argument("--ollama-version", required=True, help="the one pinned Ollama version to accept")
     parser.add_argument("--records", type=Path, default=None)
-    parser.add_argument("--submit", action="store_true", help="submit through python3 -m nightshift.submit")
+    parser.add_argument(
+        "--submit",
+        action="store_true",
+        help="submit through python3 on PATH (Python 3.11+ required)",
+    )
     parser.add_argument("--nightshift-checkout", type=Path, default=None)
     parser.add_argument("--nightshift-config", type=Path, default=None)
 
@@ -209,7 +213,7 @@ def _slug(value):
 
 
 def _jobs_python():
-    """Return the absolute Python used by each arm after checking its TOML support."""
+    """Check that sys.executable is absolute, executable, and reports Python 3.11+."""
     executable = sys.executable
     path = Path(executable)
     if not path.is_absolute():

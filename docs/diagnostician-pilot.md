@@ -105,13 +105,17 @@ The command copies the brief to `<records>/pilot-tasks/<sha256>.txt` and writes
 three job files to `<records>/pilot-jobs/`, all readable only by their owner.
 It prints each job and its seed. With `--submit`, it passes each file to
 `python3 -m nightshift.submit <file> --config <nightshift.toml>`, which
-validates it against Nightshift's own rules. Without `--submit`, lab can submit
-the printed files the same way.
+validates it against Nightshift's own rules from the Nightshift checkout. The
+queueing shell must resolve `python3` on `PATH` to Python 3.11 or newer.
+Without `--submit`, from the Nightshift checkout submit each printed file with
+a compatible interpreter, for example:
+`/opt/homebrew/Caskroom/miniforge/base/bin/python3 -m nightshift.submit <file> --config <nightshift.toml>`.
 
-Each job runs the absolute Python 3.11+ interpreter that ran `pilot-jobs`:
-`<python executable> -m playground pilot-arm`. The command refuses to generate
-jobs unless that exact path is absolute, executable, and reports Python 3.11+
-with the `tomllib` module Nightshift needs. Its declared values:
+Each job runs the absolute path reported by Python when it starts `pilot-jobs`:
+`<python executable> -m playground pilot-arm`. The command checks that this
+reported path is absolute and executable. It runs that path with `-c` and
+requires it to report Python 3.11 or newer. This version provides `tomllib`,
+which Nightshift needs. Its declared values:
 
 | Field | Value |
 | --- | --- |
@@ -163,8 +167,11 @@ shell loader still accepts only the eight names.
 
 The generated job shell loads these settings before starting `pilot-arm`. The
 arm command uses its explicit flags first, then the `PLAYGROUND_` environment.
-With or without `--env-file`, each job uses the absolute interpreter that ran
-`pilot-jobs`; the option only changes how settings are loaded.
+With or without `--env-file`, each job uses the exact path returned by
+`sys.executable` after the selector checks that the path is absolute and
+executable and runs Python 3.11 or newer. On macOS, `PYTHONEXECUTABLE` can
+change the path Python reports. The option only changes how settings are
+loaded.
 
 The key file must be outside the repository and outside `~/.hermes`. The
 command never reads the Hermes home, its `.env` file or a credential store.

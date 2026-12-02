@@ -511,7 +511,7 @@ def test_calibrate__protected_job_at_admission__sends_no_fixture_request(ollama,
     state.block_first = True
     from playground.nightshift import ProtectedJob
 
-    env = environment({"jobs": (ProtectedJob("hermes", "cron", active=True, starts_in_seconds=30),)})
+    env = environment({"jobs": (ProtectedJob("hermes", "cron", active=True),)})
 
     assert run(tmp_path, endpoint, "reviewer-calibrate", "--canary", env=env) == 1
 

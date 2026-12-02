@@ -94,6 +94,42 @@ def test_tenant__unsafe_snapshot__no_job_or_request(tenant_rig, changes):
     assert tenant.closed
 
 
+def test_tenant__always_on_services__admitted(tenant_rig):
+    services = (
+        ProtectedJob("launchd", "homebrew.mxcl.postgresql@17", active=True),
+        ProtectedJob("launchd", "no-mistakes.daemon", active=True),
+        ProtectedJob("launchd", "com.gbrain.autopilot", active=True),
+    )
+    tenant, _, _ = tenant_rig(state_changes=[(0, {"jobs": services})])
+
+    tenant.prepare(["/usr/bin/false"])
+
+    assert tenant.admitted_binding is not None
+
+
+@pytest.mark.parametrize(
+    "job",
+    [
+        ProtectedJob("launchd", "scheduled-running", active=True, starts_in_seconds=30),
+        ProtectedJob("launchd", "scheduled-soon", active=False, starts_in_seconds=9),
+    ],
+)
+def test_tenant__scheduled_protected_job__refused_at_admission(tenant_rig, job):
+    tenant, _, _ = tenant_rig(state_changes=[(0, {"jobs": (job,)})])
+
+    with pytest.raises(Stop, match="protected_job"):
+        tenant.prepare(["/usr/bin/false"])
+
+
+@pytest.mark.parametrize("owner", ["hermes", "perian", "nightshift"])
+def test_tenant__active_job_without_countdown__refused_at_admission(tenant_rig, owner):
+    job = ProtectedJob(owner, "active-job", active=True)
+    tenant, _, _ = tenant_rig(state_changes=[(0, {"jobs": (job,)})])
+
+    with pytest.raises(Stop, match="protected_job"):
+        tenant.prepare(["/usr/bin/false"])
+
+
 # Complete definition-only inventory from the approved plan. Every named owner
 # receives an approaching and an active conflict replay. These are synthetic
 # occupancy signals, not a live timer collector or loaded-launchd parity proof.
@@ -148,7 +184,7 @@ PROTECTED = {
 )
 @pytest.mark.parametrize("active", [False, True])
 def test_tenant__protected_owner_boundary__preempts_only_playground(tenant_rig, owner, name, active):
-    job = ProtectedJob(owner, name, active=active, starts_in_seconds=None if active else 10)
+    job = ProtectedJob(owner, name, active=active, starts_in_seconds=30 if active else 10)
     _, _, run = tenant_rig(state_changes=[(1, {"jobs": (job,)})])
     result, _ = run()
     assert result["outcome"]["kind"] == "night_admission_lost", (owner, name)
@@ -157,6 +193,15 @@ def test_tenant__protected_owner_boundary__preempts_only_playground(tenant_rig, 
     assert cancellation["target_met"] and cancellation["request_ack"]
     assert result["resources"]["requests"] == 1
     assert result["resources"]["elapsed_seconds"] <= 3
+
+
+def test_tenant__active_job_without_countdown__preempts_only_playground(tenant_rig):
+    job = ProtectedJob("hermes", "cron", active=True)
+    _, _, run = tenant_rig(state_changes=[(1, {"jobs": (job,)})])
+    result, _ = run()
+    assert result["outcome"]["kind"] == "night_admission_lost"
+    assert result["outcome"]["status"] == "operational_abort"
+    assert result["resources"]["requests"] == 1
 
 
 @pytest.mark.parametrize("changes", [{"captain_pending": True}, {"dawn_ok": False}, {"known": False}])

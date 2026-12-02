@@ -46,10 +46,11 @@ callable; they never invoke the real collector. The collector itself reads
 Hermes cron, Perian spine, launchd and Nightshift metadata without writing to
 those systems. No queue submission or live Playground run is enabled.
 
-Missing owners, stale observations, pending or active captain work, active
-protected work and boundaries within ten seconds all close admission.
-Individual protected jobs carry their owner, name and activity or countdown.
-The tenant also checks the underlying runner host.
+Missing owners, stale observations, and pending or active captain work close
+admission. An active job closes admission unless it is a launchd service with no
+scheduled countdown. Any job scheduled within ten seconds closes admission.
+Each job carries its owner, name and activity or countdown. The tenant also
+checks the underlying runner host.
 
 Nightshift owns the 22:00–06:00 window. The tenant uses an anchored 06:00 deadline,
 including across daylight saving changes. It calls Nightshift's actual

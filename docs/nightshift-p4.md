@@ -48,9 +48,10 @@ those systems. No queue submission or live Playground run is enabled.
 
 Missing owners, stale observations, and pending or active captain work close
 admission. An active job closes admission unless it is a launchd service with no
-scheduled countdown. Any job scheduled within ten seconds closes admission.
-Each job carries its owner, name and activity or countdown. The tenant also
-checks the underlying runner host.
+scheduled countdown. A job scheduled within ten seconds also closes admission,
+except an inactive launchd job whose countdown is exactly zero. Each job carries
+its owner, name and activity or countdown. The tenant also checks the underlying
+runner host.
 
 Nightshift owns the 22:00–06:00 window. The tenant uses an anchored 06:00 deadline,
 including across daylight saving changes. It calls Nightshift's actual

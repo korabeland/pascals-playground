@@ -245,7 +245,12 @@ class Tenant:
                 if countdown is not None and not math.isfinite(countdown):
                     raise Stop("schedule_unknown", "setup_failure")
                 always_on = job.owner == "launchd" and countdown is None
-                if (job.active and not always_on) or (countdown is not None and countdown - age <= 10):
+                idle_launchd_without_visible_start = (
+                    job.owner == "launchd" and not job.active and countdown == 0
+                )
+                if (job.active and not always_on) or (
+                    countdown is not None and not idle_launchd_without_visible_start and countdown - age <= 10
+                ):
                     raise Stop("protected_job", "operational_abort")
             job = {"peak_gb": self.peak_gib, "duration_cap_min": self.spec.limits.elapsed_seconds / 60}
             inputs = self.rules.gather(job, self.deadline)

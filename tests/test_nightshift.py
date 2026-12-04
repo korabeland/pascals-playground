@@ -94,6 +94,54 @@ def test_tenant__unsafe_snapshot__no_job_or_request(tenant_rig, changes):
     assert tenant.closed
 
 
+REAL_MORNING_IDLE_LAUNCHD = (
+    "com.hermes.pascal-heartbeat",
+    "com.perian.crew-keepalive",
+    "com.perian.scheduler",
+    "com.gbrain.autopilot",
+    "local.atb.snapshot",
+    "com.korab.career-ops.scan",
+)
+
+
+def test_tenant__real_morning_idle_launchd_schedule__admitted(tenant_rig):
+    jobs = tuple(
+        ProtectedJob("launchd", name, active=False, starts_in_seconds=0.0)
+        for name in REAL_MORNING_IDLE_LAUNCHD
+    ) + (
+        ProtectedJob("launchd", "homebrew.mxcl.postgresql@17", active=True),
+        ProtectedJob("launchd", "no-mistakes.daemon", active=True),
+    )
+    tenant, _, _ = tenant_rig(state_changes=[(0, {"jobs": jobs})])
+
+    tenant.prepare(["/usr/bin/false"])
+
+    assert tenant.admitted_binding is not None
+
+
+@pytest.mark.parametrize(
+    "extra_job",
+    [
+        ProtectedJob("launchd", "genuinely-imminent", active=False, starts_in_seconds=10.0),
+        ProtectedJob("launchd", "running-non-service", active=True, starts_in_seconds=30.0),
+        ProtectedJob("hermes", "zero-countdown-non-launchd", active=False, starts_in_seconds=0.0),
+    ],
+)
+def test_tenant__real_morning_idle_schedule_with_protected_job__refused(tenant_rig, extra_job):
+    jobs = tuple(
+        ProtectedJob("launchd", name, active=False, starts_in_seconds=0.0)
+        for name in REAL_MORNING_IDLE_LAUNCHD
+    ) + (
+        ProtectedJob("launchd", "homebrew.mxcl.postgresql@17", active=True),
+        ProtectedJob("launchd", "no-mistakes.daemon", active=True),
+        extra_job,
+    )
+    tenant, _, _ = tenant_rig(state_changes=[(0, {"jobs": jobs})])
+
+    with pytest.raises(Stop, match="protected_job"):
+        tenant.prepare(["/usr/bin/false"])
+
+
 def test_tenant__always_on_services__admitted(tenant_rig):
     services = (
         ProtectedJob("launchd", "homebrew.mxcl.postgresql@17", active=True),

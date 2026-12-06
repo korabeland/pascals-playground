@@ -50,7 +50,7 @@ Missing owners, stale observations, and pending or active captain work close
 admission. An active job closes admission unless it is a launchd service with no
 scheduled countdown or Nightshift's supervisor with no countdown. A job
 scheduled within ten seconds also closes admission, except an inactive launchd
-job or Nightshift foreman-tick or watchdog whose countdown is exactly zero.
+job or an inactive Nightshift foreman-tick or watchdog whose countdown is exactly zero.
 During pilot attempts only, an inactive Perian aux-watchdog or stall-alert job
 with an age-adjusted countdown from zero through ten seconds does not close
 admission. Active or overdue Perian jobs remain protected, as do these jobs

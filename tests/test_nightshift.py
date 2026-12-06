@@ -184,11 +184,11 @@ def test_tenant__pilot_perian_job_imminent__priority_allows_arm(tenant_rig, name
         reviewer_models=(("reviewer-model", "digest"),), repair_rounds=1,
     )
     job = ProtectedJob("perian", name, active=False, starts_in_seconds=5)
-    tenant, _, _ = tenant_rig(review=review, state_changes=[(0, {"jobs": (job,)})])
+    tenant, _, _ = tenant_rig(rung=0, review=review, state_changes=[(0, {"jobs": (job,)})])
 
-    tenant.prepare(["/usr/bin/false"])
+    admitted, _ = tenant.prepare(["/usr/bin/false"])
     assert tenant.priority().night_admitted
-    assert tenant.admitted_binding is not None
+    assert tenant.admits_live(admitted)
 
 
 @pytest.mark.parametrize("name", ["aux-watchdog", "stall-alert"])
@@ -201,7 +201,7 @@ def test_tenant__pilot_perian_job_active__refuses_at_preparation(tenant_rig, nam
         reviewer_models=(("reviewer-model", "digest"),), repair_rounds=1,
     )
     job = ProtectedJob("perian", name, active=True)
-    tenant, _, _ = tenant_rig(review=review, state_changes=[(0, {"jobs": (job,)})])
+    tenant, _, _ = tenant_rig(rung=0, review=review, state_changes=[(0, {"jobs": (job,)})])
 
     with pytest.raises(Stop, match="protected_job"):
         tenant.prepare(["/usr/bin/false"])
@@ -219,11 +219,13 @@ def test_tenant__pilot_perian_job_becomes_active__priority_stops_arm(tenant_rig,
     imminent = ProtectedJob("perian", name, active=False, starts_in_seconds=5)
     active = ProtectedJob("perian", name, active=True)
     tenant, clock, _ = tenant_rig(
+        rung=0,
         review=review,
         state_changes=[(0, {"jobs": (imminent,)}), (5, {"jobs": (active,)})],
     )
 
-    tenant.prepare(["/usr/bin/false"])
+    admitted, _ = tenant.prepare(["/usr/bin/false"])
+    assert tenant.admits_live(admitted)
     assert tenant.priority().night_admitted
     clock.sleep(5)
     assert not tenant.priority().night_admitted
@@ -241,6 +243,7 @@ def test_tenant__pilot_perian_overdue_snapshot__refused_at_preparation(tenant_ri
     )
     job = ProtectedJob("perian", name, active=False, starts_in_seconds=0.2)
     tenant, _, _ = tenant_rig(
+        rung=0,
         review=review,
         state_changes=[(0, {"jobs": (job,), "at": -0.5})],
     )
@@ -261,6 +264,7 @@ def test_tenant__pilot_perian_overdue_snapshot__priority_stops_arm(tenant_rig, n
     imminent = ProtectedJob("perian", name, active=False, starts_in_seconds=5)
     overdue = ProtectedJob("perian", name, active=False, starts_in_seconds=0.2)
     tenant, clock, _ = tenant_rig(
+        rung=0,
         review=review,
         state_changes=[
             (0, {"jobs": (imminent,)}),
@@ -268,7 +272,8 @@ def test_tenant__pilot_perian_overdue_snapshot__priority_stops_arm(tenant_rig, n
         ],
     )
 
-    tenant.prepare(["/usr/bin/false"])
+    admitted, _ = tenant.prepare(["/usr/bin/false"])
+    assert tenant.admits_live(admitted)
     assert tenant.priority().night_admitted
     clock.sleep(5)
     assert not tenant.priority().night_admitted

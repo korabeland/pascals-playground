@@ -155,6 +155,53 @@ def test_tenant__always_on_services__admitted(tenant_rig):
     assert tenant.admitted_binding is not None
 
 
+def test_tenant__nightshift_always_active_supervisor__admitted(tenant_rig):
+    job = ProtectedJob("nightshift", "supervisor", active=True, starts_in_seconds=None)
+    tenant, _, _ = tenant_rig(state_changes=[(0, {"jobs": (job,)})])
+
+    tenant.prepare(["/usr/bin/false"])
+
+    assert tenant.admitted_binding is not None
+
+
+@pytest.mark.parametrize("name", ["foreman-tick", "watchdog"])
+def test_tenant__idle_nightshift_timer_at_zero__admitted(tenant_rig, name):
+    job = ProtectedJob("nightshift", name, active=False, starts_in_seconds=0)
+    tenant, _, _ = tenant_rig(state_changes=[(0, {"jobs": (job,)})])
+
+    tenant.prepare(["/usr/bin/false"])
+
+    assert tenant.admitted_binding is not None
+
+
+@pytest.mark.parametrize("name", ["aux-watchdog", "stall-alert"])
+def test_tenant__perian_half_hour_job_during_45_minute_arm__does_not_abort(
+    tenant_rig, name
+):
+    initial = ProtectedJob("perian", name, active=False, starts_in_seconds=1800)
+    tenant, clock, _ = tenant_rig(
+        state_changes=[
+            (0, {"jobs": (initial,)}),
+            (1800, {"jobs": (ProtectedJob("perian", name, active=True),)}),
+        ],
+        duration_seconds=45 * 60,
+    )
+
+    tenant.prepare(["/usr/bin/false"])
+    clock.sleep(30 * 60)
+    tenant._check()
+
+    assert tenant.admitted_binding is not None
+
+
+def test_tenant__captain_pascal_scheduled_work__still_blocks(tenant_rig):
+    job = ProtectedJob("hermes", "pascal-standup", active=True)
+    tenant, _, _ = tenant_rig(state_changes=[(0, {"jobs": (job,)})])
+
+    with pytest.raises(Stop, match="protected_job"):
+        tenant.prepare(["/usr/bin/false"])
+
+
 @pytest.mark.parametrize(
     "job",
     [
@@ -189,8 +236,6 @@ PROTECTED = {
         "Local LLM News Digest (script)",
     ],
     "perian": [
-        "aux-watchdog",
-        "stall-alert",
         "brain-sync",
         "brain-digest",
         "improvement-feeder",

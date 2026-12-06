@@ -245,11 +245,31 @@ class Tenant:
                 if countdown is not None and not math.isfinite(countdown):
                     raise Stop("schedule_unknown", "setup_failure")
                 always_on = job.owner == "launchd" and countdown is None
+                nightshift_supervisor = (
+                    job.owner == "nightshift" and job.name == "supervisor" and countdown is None
+                )
                 idle_launchd_without_visible_start = (
                     job.owner == "launchd" and not job.active and countdown == 0
                 )
-                if (job.active and not always_on) or (
-                    countdown is not None and not idle_launchd_without_visible_start and countdown - age <= 10
+                idle_nightshift_timer = (
+                    job.owner == "nightshift"
+                    and job.name in {"foreman-tick", "watchdog"}
+                    and not job.active
+                    and countdown == 0
+                )
+                short_perian_recurring_job = job.owner == "perian" and job.name in {
+                    "aux-watchdog",
+                    "stall-alert",
+                }
+                exempt_background_job = (
+                    always_on
+                    or nightshift_supervisor
+                    or idle_launchd_without_visible_start
+                    or idle_nightshift_timer
+                    or short_perian_recurring_job
+                )
+                if (job.active and not exempt_background_job) or (
+                    countdown is not None and not exempt_background_job and countdown - age <= 10
                 ):
                     raise Stop("protected_job", "operational_abort")
             job = {"peak_gb": self.peak_gib, "duration_cap_min": self.spec.limits.elapsed_seconds / 60}

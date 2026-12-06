@@ -155,27 +155,7 @@ def test_tenant__always_on_services__admitted(tenant_rig):
     assert tenant.admitted_binding is not None
 
 
-def test_tenant__nightshift_always_active_supervisor__admitted(tenant_rig):
-    job = ProtectedJob("nightshift", "supervisor", active=True, starts_in_seconds=None)
-    tenant, _, _ = tenant_rig(state_changes=[(0, {"jobs": (job,)})])
-
-    tenant.prepare(["/usr/bin/false"])
-
-    assert tenant.admitted_binding is not None
-
-
-@pytest.mark.parametrize("name", ["foreman-tick", "watchdog"])
-def test_tenant__idle_nightshift_timer_at_zero__admitted(tenant_rig, name):
-    job = ProtectedJob("nightshift", name, active=False, starts_in_seconds=0)
-    tenant, _, _ = tenant_rig(state_changes=[(0, {"jobs": (job,)})])
-
-    tenant.prepare(["/usr/bin/false"])
-
-    assert tenant.admitted_binding is not None
-
-
-@pytest.mark.parametrize("name", ["aux-watchdog", "stall-alert"])
-def test_tenant__pilot_perian_job_imminent__priority_allows_arm(tenant_rig, name):
+def test_tenant__nightshift_exemptions__admit_live_pilot(tenant_rig):
     from playground.contracts import Review
 
     review = Review(
@@ -183,12 +163,18 @@ def test_tenant__pilot_perian_job_imminent__priority_allows_arm(tenant_rig, name
         reviewer_profile_hash="reviewer-profile",
         reviewer_models=(("reviewer-model", "digest"),), repair_rounds=1,
     )
-    job = ProtectedJob("perian", name, active=False, starts_in_seconds=5)
-    tenant, _, _ = tenant_rig(rung=0, review=review, state_changes=[(0, {"jobs": (job,)})])
+    jobs = (
+        ProtectedJob("nightshift", "supervisor", active=True, starts_in_seconds=None),
+        ProtectedJob("nightshift", "foreman-tick", active=False, starts_in_seconds=0),
+        ProtectedJob("nightshift", "watchdog", active=False, starts_in_seconds=0),
+    )
+    tenant, _, _ = tenant_rig(
+        rung=0, review=review, state_changes=[(0, {"jobs": jobs})]
+    )
 
     admitted, _ = tenant.prepare(["/usr/bin/false"])
-    assert tenant.priority().night_admitted
     assert tenant.admits_live(admitted)
+    assert tenant.priority().night_admitted
 
 
 @pytest.mark.parametrize("name", ["aux-watchdog", "stall-alert"])

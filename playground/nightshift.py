@@ -238,18 +238,46 @@ class Tenant:
                 raise Stop("handback_unproven", "operational_abort")
             if state.captain_active or state.captain_pending:
                 raise Stop("captain_priority", "operational_abort")
+            pilot = self._is_pilot()
             for job in state.jobs:
                 if job.owner not in OWNERS or not job.name:
                     raise Stop("schedule_unknown", "setup_failure")
                 countdown = job.starts_in_seconds
                 if countdown is not None and not math.isfinite(countdown):
                     raise Stop("schedule_unknown", "setup_failure")
+                adjusted_countdown = countdown - age if countdown is not None else None
                 always_on = job.owner == "launchd" and countdown is None
+                nightshift_supervisor = (
+                    job.owner == "nightshift" and job.name == "supervisor" and countdown is None
+                )
                 idle_launchd_without_visible_start = (
                     job.owner == "launchd" and not job.active and countdown == 0
                 )
-                if (job.active and not always_on) or (
-                    countdown is not None and not idle_launchd_without_visible_start and countdown - age <= 10
+                idle_nightshift_timer = (
+                    job.owner == "nightshift"
+                    and job.name in {"foreman-tick", "watchdog"}
+                    and not job.active
+                    and countdown == 0
+                )
+                imminent_perian_pilot_job = (
+                    pilot
+                    and job.owner == "perian"
+                    and job.name in {"aux-watchdog", "stall-alert"}
+                    and not job.active
+                    and adjusted_countdown is not None
+                    and adjusted_countdown >= 0
+                )
+                exempt_background_job = (
+                    always_on
+                    or nightshift_supervisor
+                    or idle_launchd_without_visible_start
+                    or idle_nightshift_timer
+                )
+                if (job.active and not exempt_background_job) or (
+                    adjusted_countdown is not None
+                    and not exempt_background_job
+                    and not imminent_perian_pilot_job
+                    and adjusted_countdown <= 10
                 ):
                     raise Stop("protected_job", "operational_abort")
             job = {"peak_gb": self.peak_gib, "duration_cap_min": self.spec.limits.elapsed_seconds / 60}
@@ -276,7 +304,7 @@ class Tenant:
         calibration = review is not None and review.arm == "calibration"
         if calibration and len(review.reviewer_models) != 1:
             raise ValueError("each reviewer calibration job must declare exactly one reviewer model")
-        pilot = review is not None and review.repair_rounds is not None
+        pilot = self._is_pilot()
         if calibration:
             models = [tag for tag, _ in review.reviewer_models]
         else:
@@ -303,6 +331,10 @@ class Tenant:
         admitted = replace(self.spec, admission_reference=reference)
         self.admitted_binding = admitted.binding()
         return admitted, {"job": validated}
+
+    def _is_pilot(self):
+        review = self.spec.review
+        return review is not None and review.repair_rounds is not None
 
     def admits_live(self, spec):
         """True only for the exact rung-zero build, reviewer or pilot attempt prepared."""

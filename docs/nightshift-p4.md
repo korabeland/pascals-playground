@@ -48,10 +48,14 @@ those systems. No queue submission or live Playground run is enabled.
 
 Missing owners, stale observations, and pending or active captain work close
 admission. An active job closes admission unless it is a launchd service with no
-scheduled countdown. A job scheduled within ten seconds also closes admission,
-except an inactive launchd job whose countdown is exactly zero. Each job carries
-its owner, name and activity or countdown. The tenant also checks the underlying
-runner host.
+scheduled countdown or Nightshift's supervisor with no countdown. A job
+scheduled within ten seconds also closes admission, except an inactive launchd
+job or an inactive Nightshift foreman-tick or watchdog whose countdown is exactly zero.
+During pilot attempts only, an inactive Perian aux-watchdog or stall-alert job
+with an age-adjusted countdown from zero through ten seconds does not close
+admission. Active or overdue Perian jobs remain protected, as do these jobs
+during reviewer calibration. Each job carries its owner, name and activity or
+countdown. The tenant also checks the underlying runner host.
 
 Nightshift owns the 22:00–06:00 window. The tenant uses an anchored 06:00 deadline,
 including across daylight saving changes. It calls Nightshift's actual

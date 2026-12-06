@@ -232,6 +232,52 @@ def test_tenant__pilot_perian_job_becomes_active__priority_stops_arm(tenant_rig,
 
 
 @pytest.mark.parametrize("name", ["aux-watchdog", "stall-alert"])
+def test_tenant__pilot_perian_overdue_snapshot__refused_at_preparation(tenant_rig, name):
+    from playground.contracts import Review
+
+    review = Review(
+        "full", builder_requests=4, reviewer_requests=1,
+        reviewer_profile_hash="reviewer-profile",
+        reviewer_models=(("reviewer-model", "digest"),), repair_rounds=1,
+    )
+    job = ProtectedJob("perian", name, active=False, starts_in_seconds=0.2)
+    tenant, _, _ = tenant_rig(
+        review=review,
+        state_changes=[(0, {"jobs": (job,), "at": -0.5})],
+    )
+
+    with pytest.raises(Stop, match="protected_job"):
+        tenant.prepare(["/usr/bin/false"])
+
+
+@pytest.mark.parametrize("name", ["aux-watchdog", "stall-alert"])
+def test_tenant__pilot_perian_overdue_snapshot__priority_stops_arm(tenant_rig, name):
+    from playground.contracts import Review
+
+    review = Review(
+        "full", builder_requests=4, reviewer_requests=1,
+        reviewer_profile_hash="reviewer-profile",
+        reviewer_models=(("reviewer-model", "digest"),), repair_rounds=1,
+    )
+    imminent = ProtectedJob("perian", name, active=False, starts_in_seconds=5)
+    overdue = ProtectedJob("perian", name, active=False, starts_in_seconds=0.2)
+    tenant, clock, _ = tenant_rig(
+        review=review,
+        duration_seconds=45 * 60,
+        state_changes=[
+            (0, {"jobs": (imminent,)}),
+            (5, {"jobs": (overdue,), "at": 4.7}),
+        ],
+    )
+
+    tenant.prepare(["/usr/bin/false"])
+    assert tenant.priority().night_admitted
+    clock.sleep(5)
+    assert not tenant.priority().night_admitted
+    assert tenant.closed == "protected_job"
+
+
+@pytest.mark.parametrize("name", ["aux-watchdog", "stall-alert"])
 def test_tenant__reviewer_calibration_perian_job__still_protected(tenant_rig, name):
     from playground.contracts import Review
 

@@ -198,9 +198,9 @@ def test_tenant__pilot_perian_job_becomes_active__priority_stops_arm(tenant_rig,
     from playground.contracts import Review
 
     review = Review(
-        "full", builder_requests=4, reviewer_requests=1,
-        reviewer_profile_hash="reviewer-profile",
-        reviewer_models=(("reviewer-model", "digest"),), repair_rounds=1,
+        "single", builder_requests=4, reviewer_requests=0,
+        comparison_reviewer_models=(("reviewer-model", "digest"),),
+        comparison_reviewer_profile_hash="reviewer-profile", repair_rounds=0,
     )
     imminent = ProtectedJob("perian", name, active=False, starts_in_seconds=5)
     active = ProtectedJob("perian", name, active=True)

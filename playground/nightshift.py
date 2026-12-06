@@ -238,8 +238,7 @@ class Tenant:
                 raise Stop("handback_unproven", "operational_abort")
             if state.captain_active or state.captain_pending:
                 raise Stop("captain_priority", "operational_abort")
-            review = self.spec.review
-            pilot = review is not None and review.repair_rounds is not None
+            pilot = self._is_pilot()
             for job in state.jobs:
                 if job.owner not in OWNERS or not job.name:
                     raise Stop("schedule_unknown", "setup_failure")
@@ -305,7 +304,7 @@ class Tenant:
         calibration = review is not None and review.arm == "calibration"
         if calibration and len(review.reviewer_models) != 1:
             raise ValueError("each reviewer calibration job must declare exactly one reviewer model")
-        pilot = review is not None and review.repair_rounds is not None
+        pilot = self._is_pilot()
         if calibration:
             models = [tag for tag, _ in review.reviewer_models]
         else:
@@ -332,6 +331,10 @@ class Tenant:
         admitted = replace(self.spec, admission_reference=reference)
         self.admitted_binding = admitted.binding()
         return admitted, {"job": validated}
+
+    def _is_pilot(self):
+        review = self.spec.review
+        return review is not None and review.repair_rounds is not None
 
     def admits_live(self, spec):
         """True only for the exact rung-zero build, reviewer or pilot attempt prepared."""

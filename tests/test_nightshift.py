@@ -221,7 +221,6 @@ def test_tenant__pilot_perian_job_becomes_active__priority_stops_arm(tenant_rig,
     tenant, clock, _ = tenant_rig(
         review=review,
         state_changes=[(0, {"jobs": (imminent,)}), (5, {"jobs": (active,)})],
-        duration_seconds=45 * 60,
     )
 
     tenant.prepare(["/usr/bin/false"])
@@ -263,7 +262,6 @@ def test_tenant__pilot_perian_overdue_snapshot__priority_stops_arm(tenant_rig, n
     overdue = ProtectedJob("perian", name, active=False, starts_in_seconds=0.2)
     tenant, clock, _ = tenant_rig(
         review=review,
-        duration_seconds=45 * 60,
         state_changes=[
             (0, {"jobs": (imminent,)}),
             (5, {"jobs": (overdue,), "at": 4.7}),

@@ -159,18 +159,19 @@ def test_tenant__nightshift_exemptions__admit_live_pilot(tenant_rig):
     from playground.contracts import Review
 
     review = Review(
-        "full", builder_requests=4, reviewer_requests=1,
+        "full",
+        builder_requests=4,
+        reviewer_requests=1,
         reviewer_profile_hash="reviewer-profile",
-        reviewer_models=(("reviewer-model", "digest"),), repair_rounds=1,
+        reviewer_models=(("reviewer-model", "digest"),),
+        repair_rounds=1,
     )
     jobs = (
         ProtectedJob("nightshift", "supervisor", active=True, starts_in_seconds=None),
         ProtectedJob("nightshift", "foreman-tick", active=False, starts_in_seconds=0),
         ProtectedJob("nightshift", "watchdog", active=False, starts_in_seconds=0),
     )
-    tenant, _, _ = tenant_rig(
-        rung=0, review=review, state_changes=[(0, {"jobs": jobs})]
-    )
+    tenant, _, _ = tenant_rig(rung=0, review=review, state_changes=[(0, {"jobs": jobs})])
 
     admitted, _ = tenant.prepare(["/usr/bin/false"])
     assert tenant.admits_live(admitted)
@@ -182,9 +183,12 @@ def test_tenant__pilot_perian_job_active__refuses_at_preparation(tenant_rig, nam
     from playground.contracts import Review
 
     review = Review(
-        "full", builder_requests=4, reviewer_requests=1,
+        "full",
+        builder_requests=4,
+        reviewer_requests=1,
         reviewer_profile_hash="reviewer-profile",
-        reviewer_models=(("reviewer-model", "digest"),), repair_rounds=1,
+        reviewer_models=(("reviewer-model", "digest"),),
+        repair_rounds=1,
     )
     job = ProtectedJob("perian", name, active=True)
     tenant, _, _ = tenant_rig(rung=0, review=review, state_changes=[(0, {"jobs": (job,)})])
@@ -198,9 +202,12 @@ def test_tenant__pilot_perian_job_becomes_active__priority_stops_arm(tenant_rig,
     from playground.contracts import Review
 
     review = Review(
-        "single", builder_requests=4, reviewer_requests=0,
+        "single",
+        builder_requests=4,
+        reviewer_requests=0,
         comparison_reviewer_models=(("reviewer-model", "digest"),),
-        comparison_reviewer_profile_hash="reviewer-profile", repair_rounds=0,
+        comparison_reviewer_profile_hash="reviewer-profile",
+        repair_rounds=0,
     )
     imminent = ProtectedJob("perian", name, active=False, starts_in_seconds=5)
     active = ProtectedJob("perian", name, active=True)
@@ -223,9 +230,12 @@ def test_tenant__pilot_perian_overdue_snapshot__refused_at_preparation(tenant_ri
     from playground.contracts import Review
 
     review = Review(
-        "full", builder_requests=4, reviewer_requests=1,
+        "full",
+        builder_requests=4,
+        reviewer_requests=1,
         reviewer_profile_hash="reviewer-profile",
-        reviewer_models=(("reviewer-model", "digest"),), repair_rounds=1,
+        reviewer_models=(("reviewer-model", "digest"),),
+        repair_rounds=1,
     )
     job = ProtectedJob("perian", name, active=False, starts_in_seconds=0.2)
     tenant, _, _ = tenant_rig(
@@ -243,9 +253,12 @@ def test_tenant__pilot_perian_overdue_snapshot__priority_stops_arm(tenant_rig, n
     from playground.contracts import Review
 
     review = Review(
-        "full", builder_requests=4, reviewer_requests=1,
+        "full",
+        builder_requests=4,
+        reviewer_requests=1,
         reviewer_profile_hash="reviewer-profile",
-        reviewer_models=(("reviewer-model", "digest"),), repair_rounds=1,
+        reviewer_models=(("reviewer-model", "digest"),),
+        repair_rounds=1,
     )
     imminent = ProtectedJob("perian", name, active=False, starts_in_seconds=5)
     overdue = ProtectedJob("perian", name, active=False, starts_in_seconds=0.2)
@@ -271,14 +284,18 @@ def test_tenant__reviewer_calibration_perian_job__still_protected(tenant_rig, na
     from playground.contracts import Review
 
     review = Review(
-        "calibration", builder_requests=0, reviewer_requests=6,
+        "calibration",
+        builder_requests=0,
+        reviewer_requests=6,
         reviewer_profile_hash="reviewer-profile",
         reviewer_models=(("reviewer-model", "digest"),),
     )
     for active, countdown in ((False, 5), (True, None)):
         job = ProtectedJob("perian", name, active=active, starts_in_seconds=countdown)
         tenant, _, _ = tenant_rig(
-            rung=0, review=review, peak_gib=24,
+            rung=0,
+            review=review,
+            peak_gib=24,
             state_changes=[(0, {"jobs": (job,)})],
         )
         with pytest.raises(Stop, match="protected_job"):

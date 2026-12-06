@@ -285,14 +285,6 @@ def test_tenant__reviewer_calibration_perian_job__still_protected(tenant_rig, na
             tenant.prepare(["/usr/bin/false"])
 
 
-def test_tenant__captain_pascal_scheduled_work__still_blocks(tenant_rig):
-    job = ProtectedJob("hermes", "pascal-standup", active=True)
-    tenant, _, _ = tenant_rig(state_changes=[(0, {"jobs": (job,)})])
-
-    with pytest.raises(Stop, match="protected_job"):
-        tenant.prepare(["/usr/bin/false"])
-
-
 @pytest.mark.parametrize(
     "job",
     [

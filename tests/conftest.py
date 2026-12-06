@@ -111,7 +111,7 @@ class FakeAdmission:
 def tenant_rig(rig):
     def make(
         *, at=None, state_changes=(), rules=None, attempt_id="night-1", rung=1, peak_gib=2,
-        duration_seconds=60,
+        duration_seconds=60, review=None,
     ):
         start = at or datetime(2026, 11, 5, 22, tzinfo=EASTERN)
         clock = FakeClock(start)
@@ -128,6 +128,8 @@ def tenant_rig(rig):
             start + timedelta(hours=8),
             Limits(elapsed_seconds=duration_seconds, request_seconds=30),
         )
+        if review is not None:
+            spec = replace(spec, review=review)
         spec = replace(spec, approval=Approval("approved-rung", start, "captain", rung_binding(spec)))
 
         def schedule():

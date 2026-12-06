@@ -238,6 +238,8 @@ class Tenant:
                 raise Stop("handback_unproven", "operational_abort")
             if state.captain_active or state.captain_pending:
                 raise Stop("captain_priority", "operational_abort")
+            review = self.spec.review
+            pilot = review is not None and review.repair_rounds is not None
             for job in state.jobs:
                 if job.owner not in OWNERS or not job.name:
                     raise Stop("schedule_unknown", "setup_failure")
@@ -257,19 +259,25 @@ class Tenant:
                     and not job.active
                     and countdown == 0
                 )
-                short_perian_recurring_job = job.owner == "perian" and job.name in {
-                    "aux-watchdog",
-                    "stall-alert",
-                }
+                imminent_perian_pilot_job = (
+                    pilot
+                    and job.owner == "perian"
+                    and job.name in {"aux-watchdog", "stall-alert"}
+                    and not job.active
+                    and countdown is not None
+                    and countdown - age <= 10
+                )
                 exempt_background_job = (
                     always_on
                     or nightshift_supervisor
                     or idle_launchd_without_visible_start
                     or idle_nightshift_timer
-                    or short_perian_recurring_job
                 )
                 if (job.active and not exempt_background_job) or (
-                    countdown is not None and not exempt_background_job and countdown - age <= 10
+                    countdown is not None
+                    and not exempt_background_job
+                    and not imminent_perian_pilot_job
+                    and countdown - age <= 10
                 ):
                     raise Stop("protected_job", "operational_abort")
             job = {"peak_gb": self.peak_gib, "duration_cap_min": self.spec.limits.elapsed_seconds / 60}

@@ -210,10 +210,11 @@ class Tenant:
         if local.hour >= 22:
             self.deadline += timedelta(days=1)
         self.closed = None
+        self._closed_blocking = None
 
     def _check(self):
         if self.closed:
-            raise Stop(self.closed, "operational_abort")
+            raise Stop(self.closed, "operational_abort", blocking=self._closed_blocking)
         try:
             now = self.clock.now()
             local = now.astimezone(EASTERN)
@@ -239,6 +240,7 @@ class Tenant:
             if state.captain_active or state.captain_pending:
                 raise Stop("captain_priority", "operational_abort")
             pilot = self._is_pilot()
+            blocking = []
             for job in state.jobs:
                 if job.owner not in OWNERS or not job.name:
                     raise Stop("schedule_unknown", "setup_failure")
@@ -279,7 +281,16 @@ class Tenant:
                     and not imminent_perian_pilot_job
                     and adjusted_countdown <= 10
                 ):
-                    raise Stop("protected_job", "operational_abort")
+                    blocking.append(
+                        {
+                            "owner": job.owner,
+                            "label": job.name,
+                            "active": job.active,
+                            "starts_in_seconds": job.starts_in_seconds,
+                        }
+                    )
+            if blocking:
+                raise Stop("protected_job", "operational_abort", blocking=blocking)
             job = {"peak_gb": self.peak_gib, "duration_cap_min": self.spec.limits.elapsed_seconds / 60}
             inputs = self.rules.gather(job, self.deadline)
             values = (inputs.aux_resident_gb, inputs.resident_total_gb, inputs.total_gb, inputs.headroom_gb)
@@ -293,6 +304,7 @@ class Tenant:
             return ceiling
         except Stop as exc:
             self.closed = exc.reason
+            self._closed_blocking = exc.blocking
             raise
         except Exception as exc:
             self.closed = "admission_unknown"

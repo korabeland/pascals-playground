@@ -20,9 +20,10 @@ CLEANUP_SECONDS = 2
 
 
 class Stop(Exception):
-    def __init__(self, reason: str, outcome: str = "failed"):
+    def __init__(self, reason: str, outcome: str = "failed", *, blocking=None):
         super().__init__(reason)
         self.reason, self.outcome = reason, outcome
+        self.blocking = blocking
 
 
 class Lease:

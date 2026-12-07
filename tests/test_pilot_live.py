@@ -33,7 +33,7 @@ from playground.fakes import FakeFileChecker, FakeTools
 from playground.gates import EASTERN, Stop
 from playground.live_host import LiveClock
 from playground.model_swap import ModelSwap
-from playground.nightshift import OWNERS, ScheduleState
+from playground.nightshift import OWNERS, ProtectedJob, ScheduleState
 from playground.pascal.activity import Activity, Monitor, PriorityHost
 from playground.pascal.builders import select_builder_profile
 from playground.pascal.gateway import HermesGateway
@@ -247,7 +247,7 @@ class Rules:
         return data["job"]
 
 
-def environment(priority_delay=0.0):
+def environment(priority_delay=0.0, jobs=()):
     clock = NightClock()
     made = {}
 
@@ -259,7 +259,7 @@ def environment(priority_delay=0.0):
         return FakeFileChecker(made["tools"], RULES)
 
     def schedule():
-        return ScheduleState(clock.monotonic(), OWNERS, known=True, dawn_ok=True, phase="NIGHT")
+        return ScheduleState(clock.monotonic(), OWNERS, known=True, dawn_ok=True, phase="NIGHT", jobs=jobs)
 
     return Environment(clock, Host(priority_delay), Rules(), schedule, lambda: 30.0, browser, tools)
 
@@ -315,8 +315,8 @@ def arm_argv(lab, inputs, arm, *, seed=None, version=VERSION, sha=None):
     ]
 
 
-def run_arm(lab, inputs, arm, capsys, *, priority_delay=0.0, **changes):
-    code = cli(arm_argv(lab, inputs, arm, **changes), environment(priority_delay))
+def run_arm(lab, inputs, arm, capsys, *, priority_delay=0.0, jobs=(), **changes):
+    code = cli(arm_argv(lab, inputs, arm, **changes), environment(priority_delay, jobs=jobs))
     summary = json.loads(capsys.readouterr().out)
     store = Records(inputs.records, REPO)
     record = store.read(summary["attempt_id"]) if summary.get("completed") else None
@@ -497,6 +497,23 @@ def test_pilot_arm__shared_key_file__refused(lab, inputs, capsys):
     code, summary, _ = run_arm(lab, inputs, "solo", capsys)
     assert code == 1 and "private" in summary["error"]
     assert lab.runs == {}
+
+
+def test_pilot_arm__protected_job_refusal__names_blocking_entry(lab, inputs, capsys):
+    """Catches: a protected_job refusal record that omits which schedule entry blocked admission."""
+    job = ProtectedJob("perian", "brain-sync", active=False, starts_in_seconds=5.0)
+    code, summary, _ = run_arm(lab, inputs, "full", capsys, jobs=(job,))
+    assert code == 1
+    assert summary["reason"] == "not_admitted"
+    assert summary["error"] == "protected_job"
+    assert summary["blocking"] == [
+        {"owner": "perian", "label": "brain-sync", "active": False, "starts_in_seconds": 5.0}
+    ]
+    written = json.loads(Path(summary["written_to"]).read_text())
+    assert written["reason"] == "not_admitted"
+    assert written["error"] == "protected_job"
+    assert written["blocking"] == summary["blocking"]
+    assert lab.runs == {} and lab.chats == [] and lab.generates == []
 
 
 # Transport policy --------------------------------------------------------------------------------

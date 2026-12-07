@@ -420,8 +420,14 @@ def run_arm(args, env, records):
         admitted, _ = tenant.prepare([sys.executable, "-m", "playground", "pilot-arm", "--arm", args.arm])
     except Exception as exc:
         reason = getattr(exc, "reason", None)
+        extra = {}
+        blocking = getattr(exc, "blocking", None)
+        if blocking:
+            extra["blocking"] = blocking
         return done(
-            "not_admitted" if reason else "setup_error", error=reason or f"{type(exc).__name__}: {exc}"
+            "not_admitted" if reason else "setup_error",
+            error=reason or f"{type(exc).__name__}: {exc}",
+            **extra,
         )
     workspace = records.root / "pilot-pages" / attempt_id
     services = Services(

@@ -49,6 +49,9 @@ SCHEDULE_FIELDS = frozenset(
     {"at", "owners", "known", "captain_pending", "captain_active", "dawn_ok", "phase", "jobs"}
 )
 JOB_FIELDS = frozenset({"owner", "name", "active", "starts_in_seconds"})
+# Nightshift's foreman sets this variable in the environment of every job it launches
+# (nightshift/foreman.py, job_environment). Its presence marks a Nightshift job process.
+NIGHTSHIFT_JOB_ENV = "NIGHTSHIFT_PYTHON"
 
 
 def _unknown_schedule(at):
@@ -240,6 +243,7 @@ class Tenant:
             if state.captain_active or state.captain_pending:
                 raise Stop("captain_priority", "operational_abort")
             pilot = self._is_pilot()
+            under_nightshift_job = bool(os.environ.get(NIGHTSHIFT_JOB_ENV))
             blocking = []
             for job in state.jobs:
                 if job.owner not in OWNERS or not job.name:
@@ -269,11 +273,23 @@ class Tenant:
                     and adjusted_countdown is not None
                     and adjusted_countdown >= 0
                 )
+                # The pilot arm runs under the foreman-tick that launched it, so that tick
+                # is always active with no countdown. Exempt it only for a pilot arm that
+                # is itself a Nightshift job; any other active tick still blocks.
+                pilot_arm_under_foreman_tick = (
+                    pilot
+                    and under_nightshift_job
+                    and job.owner == "nightshift"
+                    and job.name == "foreman-tick"
+                    and job.active
+                    and countdown is None
+                )
                 exempt_background_job = (
                     always_on
                     or nightshift_supervisor
                     or idle_launchd_without_visible_start
                     or idle_nightshift_timer
+                    or pilot_arm_under_foreman_tick
                 )
                 if (job.active and not exempt_background_job) or (
                     adjusted_countdown is not None

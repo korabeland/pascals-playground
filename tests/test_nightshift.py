@@ -178,6 +178,72 @@ def test_tenant__nightshift_exemptions__admit_live_pilot(tenant_rig):
     assert tenant.priority().night_admitted
 
 
+def _full_pilot_review():
+    from playground.contracts import Review
+
+    return Review(
+        "full",
+        builder_requests=4,
+        reviewer_requests=1,
+        reviewer_profile_hash="reviewer-profile",
+        reviewer_models=(("reviewer-model", "digest"),),
+        repair_rounds=1,
+    )
+
+
+def test_tenant__pilot_arm_under_nightshift__active_foreman_tick_admitted(tenant_rig, monkeypatch):
+    monkeypatch.setenv("NIGHTSHIFT_PYTHON", "/opt/homebrew/bin/python3")
+    job = ProtectedJob("nightshift", "foreman-tick", active=True, starts_in_seconds=None)
+    tenant, _, _ = tenant_rig(rung=0, review=_full_pilot_review(), state_changes=[(0, {"jobs": (job,)})])
+
+    admitted, _ = tenant.prepare(["/usr/bin/false"])
+
+    assert tenant.admits_live(admitted)
+    assert tenant.priority().night_admitted
+
+
+def test_tenant__pilot_arm_started_by_hand__active_foreman_tick_refused(tenant_rig, monkeypatch):
+    monkeypatch.delenv("NIGHTSHIFT_PYTHON", raising=False)
+    job = ProtectedJob("nightshift", "foreman-tick", active=True, starts_in_seconds=None)
+    tenant, _, _ = tenant_rig(rung=0, review=_full_pilot_review(), state_changes=[(0, {"jobs": (job,)})])
+
+    with pytest.raises(Stop, match="protected_job") as refusal:
+        tenant.prepare(["/usr/bin/false"])
+    assert refusal.value.blocking == [
+        {"owner": "nightshift", "label": "foreman-tick", "active": True, "starts_in_seconds": None}
+    ]
+
+
+@pytest.mark.parametrize(
+    "job",
+    [
+        ProtectedJob("nightshift", "watchdog", active=True),
+        ProtectedJob("nightshift", "window-open", active=True),
+        ProtectedJob("nightshift", "sunrise", active=True),
+        ProtectedJob("nightshift", "digest", active=True),
+        ProtectedJob("nightshift", "foreman-tick", active=True, starts_in_seconds=30),
+        ProtectedJob("launchd", "scheduled-running", active=True, starts_in_seconds=30),
+        ProtectedJob("perian", "brain-sync", active=True),
+        ProtectedJob("hermes", "cron", active=True),
+    ],
+)
+def test_tenant__pilot_arm_under_nightshift__other_active_jobs_still_refused(tenant_rig, monkeypatch, job):
+    monkeypatch.setenv("NIGHTSHIFT_PYTHON", "/opt/homebrew/bin/python3")
+    tenant, _, _ = tenant_rig(rung=0, review=_full_pilot_review(), state_changes=[(0, {"jobs": (job,)})])
+
+    with pytest.raises(Stop, match="protected_job"):
+        tenant.prepare(["/usr/bin/false"])
+
+
+def test_tenant__non_pilot_under_nightshift__active_foreman_tick_still_refused(tenant_rig, monkeypatch):
+    monkeypatch.setenv("NIGHTSHIFT_PYTHON", "/opt/homebrew/bin/python3")
+    job = ProtectedJob("nightshift", "foreman-tick", active=True, starts_in_seconds=None)
+    tenant, _, _ = tenant_rig(state_changes=[(0, {"jobs": (job,)})])
+
+    with pytest.raises(Stop, match="protected_job"):
+        tenant.prepare(["/usr/bin/false"])
+
+
 @pytest.mark.parametrize("name", ["aux-watchdog", "stall-alert"])
 def test_tenant__pilot_perian_job_active__refuses_at_preparation(tenant_rig, name):
     from playground.contracts import Review

@@ -48,7 +48,11 @@ those systems. No queue submission or live Playground run is enabled.
 
 Missing owners, stale observations, and pending or active captain work close
 admission. An active job closes admission unless it is a launchd service with no
-scheduled countdown or Nightshift's supervisor with no countdown. A job
+scheduled countdown, or Nightshift's supervisor with no countdown. For a pilot
+attempt that Nightshift launched, Nightshift's foreman-tick with no countdown is
+also exempt; Nightshift sets `NIGHTSHIFT_PYTHON` for every job it launches, and
+that variable marks such an attempt. Any other active foreman-tick still closes
+admission. A job
 scheduled within ten seconds also closes admission, except an inactive launchd
 job or an inactive Nightshift foreman-tick or watchdog whose countdown is exactly zero.
 During pilot attempts only, an inactive Perian aux-watchdog or stall-alert job

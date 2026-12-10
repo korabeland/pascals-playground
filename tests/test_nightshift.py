@@ -178,6 +178,45 @@ def test_tenant__nightshift_exemptions__admit_live_pilot(tenant_rig):
     assert tenant.priority().night_admitted
 
 
+def test_tenant__replayed_2201_nightshift_occupancy__admits_pilot(tenant_rig):
+    import json
+    from pathlib import Path
+
+    snapshot = json.loads((Path(__file__).parent / "fixtures/nightshift-2026-12-08-2201.json").read_text())
+    jobs = tuple(
+        ProtectedJob(item["owner"], item["name"], item["active"], item["starts_in_seconds"])
+        for item in snapshot["jobs"]
+    )
+    assert {job.name for job in jobs} == {
+        "foreman-tick",
+        "watchdog",
+        "window-open",
+        "supervisor",
+        "sunrise",
+        "digest",
+    }
+    tenant, _, _ = tenant_rig(rung=0, review=_full_pilot_review(), state_changes=[(0, {"jobs": jobs})])
+
+    admitted, _ = tenant.prepare(["/usr/bin/false"])
+
+    assert tenant.admits_live(admitted)
+    assert tenant.priority().night_admitted
+
+
+@pytest.mark.parametrize(
+    "job",
+    [
+        ProtectedJob("nightshift", "window-open", active=True, starts_in_seconds=0),
+        ProtectedJob("nightshift", "sunrise", active=False, starts_in_seconds=5),
+    ],
+)
+def test_tenant__nightshift_active_or_nonzero_countdown__still_refused(tenant_rig, job):
+    tenant, _, _ = tenant_rig(rung=0, review=_full_pilot_review(), state_changes=[(0, {"jobs": (job,)})])
+
+    with pytest.raises(Stop, match="protected_job"):
+        tenant.prepare(["/usr/bin/false"])
+
+
 def _full_pilot_review():
     from playground.contracts import Review
 

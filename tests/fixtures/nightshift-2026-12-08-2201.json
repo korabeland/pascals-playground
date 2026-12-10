@@ -1,0 +1,17 @@
+{
+  "at": 0,
+  "owners": ["hermes", "perian", "launchd", "nightshift"],
+  "known": true,
+  "captain_pending": false,
+  "captain_active": false,
+  "dawn_ok": true,
+  "phase": "NIGHT",
+  "jobs": [
+    {"owner": "nightshift", "name": "foreman-tick", "active": false, "starts_in_seconds": 0},
+    {"owner": "nightshift", "name": "watchdog", "active": false, "starts_in_seconds": 0},
+    {"owner": "nightshift", "name": "window-open", "active": false, "starts_in_seconds": 0},
+    {"owner": "nightshift", "name": "supervisor", "active": false, "starts_in_seconds": null},
+    {"owner": "nightshift", "name": "sunrise", "active": false, "starts_in_seconds": 0},
+    {"owner": "nightshift", "name": "digest", "active": false, "starts_in_seconds": 0}
+  ]
+}

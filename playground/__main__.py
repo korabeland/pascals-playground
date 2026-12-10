@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from . import pilot, reviewer_live
+from .check_admission import check_pilot_admission
 from .records import Records
 from .scoring import score
 
@@ -25,6 +26,11 @@ def parser():
     reviewer_live.add_calibrate_arguments(calibrate)
     arm = commands.add_parser("pilot-arm", help="run one diagnostician pilot arm as a night job")
     pilot.add_arm_arguments(arm)
+    admission = commands.add_parser(
+        "check-pilot-admission", help="replay pilot admission against a saved occupancy snapshot"
+    )
+    admission.add_argument("--snapshot", type=Path, required=True, help="saved Nightshift occupancy JSON")
+    admission.add_argument("--arm", choices=("full", "single", "solo"), default="full")
     jobs = commands.add_parser(
         "pilot-jobs", help="render, and optionally submit, one task's three pilot jobs"
     )
@@ -34,6 +40,8 @@ def parser():
 
 def main(argv=None, environment=None, *, runner=None):
     args = parser().parse_args(argv)
+    if args.command == "check-pilot-admission":
+        return check_pilot_admission(args.snapshot, args.arm)
     if args.command.startswith("reviewer-"):
         return reviewer_live.main(args, environment)
     if args.command.startswith("pilot-"):

@@ -259,12 +259,7 @@ class Tenant:
                 idle_launchd_without_visible_start = (
                     job.owner == "launchd" and not job.active and countdown == 0
                 )
-                idle_nightshift_timer = (
-                    job.owner == "nightshift"
-                    and job.name in {"foreman-tick", "watchdog"}
-                    and not job.active
-                    and countdown == 0
-                )
+                idle_nightshift_timer = job.owner == "nightshift" and not job.active and countdown == 0
                 imminent_perian_pilot_job = (
                     pilot
                     and job.owner == "perian"

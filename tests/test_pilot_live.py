@@ -39,6 +39,7 @@ from playground.pascal.builders import select_builder_profile
 from playground.pascal.gateway import HermesGateway
 from playground.pascal.profile import Profile
 from playground.pilot import ARM_SECONDS, JOB_CAP_MINUTES, Environment, arm_spec
+from playground.private_gateway import PrivateGatewayError
 from playground.records import Records
 from playground.reviewer_ollama import OllamaReviewer
 from playground.transport import policy
@@ -194,6 +195,35 @@ def handler(lab, kind):
     return Handler
 
 
+class FakePrivateGateway:
+    """The arm's private gateway, with the lab's fake Hermes playing the Runs API it would serve."""
+
+    def __init__(self, lab, *, fail_start=False, released=True):
+        self.endpoint, self.api_key, self.code_sha256 = lab.hermes, "fake-key", "c" * 64
+        self.fail_start, self.released, self.events = fail_start, released, []
+
+    def prepare(self):
+        self.events.append("prepare")
+        return self.code_sha256
+
+    def start(self):
+        self.events.append("start")
+        if self.fail_start:
+            raise PrivateGatewayError("gateway exited during startup")
+
+    def memory(self):
+        return 3, 250.0
+
+    def stop(self):
+        self.events.append("stop")
+        return {
+            "released": self.released,
+            "reason": "stop_requested",
+            "leftover": [],
+            "port_closed": self.released,
+        }
+
+
 @pytest.fixture
 def lab():
     state = Lab()
@@ -205,6 +235,7 @@ def lab():
         servers.append(server)
     state.ollama = f"http://127.0.0.1:{servers[0].server_port}"
     state.hermes = f"http://127.0.0.1:{servers[1].server_port}/p/playground"
+    state.private = FakePrivateGateway(state)
     try:
         yield state
     finally:
@@ -247,7 +278,7 @@ class Rules:
         return data["job"]
 
 
-def environment(priority_delay=0.0, jobs=()):
+def environment(gateway_double, priority_delay=0.0, jobs=()):
     clock = NightClock()
     made = {}
 
@@ -261,7 +292,10 @@ def environment(priority_delay=0.0, jobs=()):
     def schedule():
         return ScheduleState(clock.monotonic(), OWNERS, known=True, dawn_ok=True, phase="NIGHT", jobs=jobs)
 
-    return Environment(clock, Host(priority_delay), Rules(), schedule, lambda: 30.0, browser, tools)
+    def gateway(profile, args):
+        return gateway_double
+
+    return Environment(clock, Host(priority_delay), Rules(), schedule, lambda: 30.0, browser, tools, gateway)
 
 
 def private(path, text):
@@ -275,8 +309,7 @@ def inputs(tmp_path):
     records = tmp_path / "records"
     records.mkdir(mode=0o700)
     brief = private(tmp_path / "brief.txt", "A page whose scene follows the mouse.")
-    key = private(tmp_path / "hermes.key", "fake-key\n")
-    return SimpleNamespace(records=records, brief=brief, key=key, root=tmp_path)
+    return SimpleNamespace(records=records, brief=brief, root=tmp_path)
 
 
 def arm_argv(lab, inputs, arm, *, seed=None, version=VERSION, sha=None):
@@ -308,15 +341,13 @@ def arm_argv(lab, inputs, arm, *, seed=None, version=VERSION, sha=None):
         str(inputs.brief),
         "--profile-source",
         str(PROFILE),
-        "--hermes-endpoint",
-        lab.hermes,
-        "--hermes-key-file",
-        str(inputs.key),
+        "--hermes-checkout",
+        str(inputs.root),
     ]
 
 
 def run_arm(lab, inputs, arm, capsys, *, priority_delay=0.0, jobs=(), **changes):
-    code = cli(arm_argv(lab, inputs, arm, **changes), environment(priority_delay, jobs=jobs))
+    code = cli(arm_argv(lab, inputs, arm, **changes), environment(lab.private, priority_delay, jobs=jobs))
     summary = json.loads(capsys.readouterr().out)
     store = Records(inputs.records, REPO)
     record = store.read(summary["attempt_id"]) if summary.get("completed") else None
@@ -492,11 +523,59 @@ def test_pilot_arm__changed_brief__refused_before_any_request(lab, inputs, capsy
     assert lab.runs == {}
 
 
-def test_pilot_arm__shared_key_file__refused(lab, inputs, capsys):
-    inputs.key.chmod(0o644)
+def test_pilot_arm__private_gateway__prepared_started_after_admission_and_stopped(lab, inputs, capsys):
+    """Catches: a gateway started before admission, left running, or missing from the arm's record."""
+    code, summary, record = run_arm(lab, inputs, "solo", capsys)
+    assert code == 0, summary
+    assert lab.private.events == ["prepare", "start", "stop"]
+    assert summary["gateway"] == {
+        "released": True,
+        "reason": "stop_requested",
+        "leftover": [],
+        "port_closed": True,
+        "code_sha256": "c" * 64,
+        "memory_mib_at_start": 250.0,
+        "memory_mib_at_stop": 250.0,
+    }
+    applied = [tuple(pair) for pair in record["model_and_profile"]["applied"]]
+    assert ("hermes_code_sha256", "c" * 64) in applied
+
+
+def test_pilot_arm__not_admitted__gateway_never_started_and_still_cleaned(lab, inputs, capsys):
+    """Catches: an arm that Nightshift refuses still launching a gateway, or leaving its folder behind."""
+    job = ProtectedJob("perian", "brain-sync", active=False, starts_in_seconds=5.0)
+    code, summary, _ = run_arm(lab, inputs, "full", capsys, jobs=(job,))
+    assert code == 1 and summary["reason"] == "not_admitted"
+    assert lab.private.events == ["prepare", "stop"]
+
+
+def test_pilot_arm__gateway_will_not_start__recorded_and_no_run_made(lab, inputs, capsys):
+    """Catches: the pre-fix failure (no gateway to call) reported as a builder error, or a run sent anyway."""
+    lab.private.fail_start = True
     code, summary, _ = run_arm(lab, inputs, "solo", capsys)
-    assert code == 1 and "private" in summary["error"]
+    assert code == 1 and summary["reason"] == "gateway_start_error"
+    assert "exited during startup" in summary["error"]
+    assert lab.private.events == ["prepare", "start", "stop"]
     assert lab.runs == {}
+
+
+def test_pilot_arm__gateway_not_proven_stopped__exit_status_fails_the_arm(lab, inputs, capsys):
+    """Catches: an arm that reports success while its gateway may still be running."""
+    lab.private.released = False
+    code, summary, _ = run_arm(lab, inputs, "solo", capsys)
+    assert code == 1 and summary["completed"] is True and summary["gateway"]["released"] is False
+
+
+def test_pilot_arm__attempt_raises__gateway_still_stopped(lab, inputs, capsys, monkeypatch):
+    """Catches: an error inside the attempt skipping the gateway's cleanup."""
+
+    def explode(*_):
+        raise RuntimeError("attempt crashed")
+
+    monkeypatch.setattr("playground.pilot.run_attempt", explode)
+    with pytest.raises(RuntimeError, match="attempt crashed"):
+        run_arm(lab, inputs, "solo", capsys)
+    assert lab.private.events == ["prepare", "start", "stop"]
 
 
 def test_pilot_arm__protected_job_refusal__names_blocking_entry(lab, inputs, capsys):
@@ -761,8 +840,7 @@ SETTINGS = {
     "PLAYGROUND_NIGHTSHIFT_CONFIG": "/srv/pg/nightshift.toml",
     "PLAYGROUND_BROWSER_CONFIG": "/srv/pg/browser.json",
     "PLAYGROUND_PROFILE_SOURCE": "/srv/pg/profile",
-    "PLAYGROUND_HERMES_ENDPOINT": "http://127.0.0.1:8642/p/playground",
-    "PLAYGROUND_HERMES_KEY_FILE": "/srv/pg/hermes.key",
+    "PLAYGROUND_HERMES_CHECKOUT": "/srv/pg/hermes-agent",
 }
 
 
@@ -848,7 +926,7 @@ def test_pilot_jobs__env_file__stores_the_absolute_path(inputs, capsys, monkeypa
     assert str(env) in job_shell(json.loads(capsys.readouterr().out))
 
 
-def test_pilot_jobs__generated_prefix__empty_environment_sees_all_eight_settings(inputs, capsys):
+def test_pilot_jobs__generated_prefix__empty_environment_sees_all_seven_settings(inputs, capsys):
     """Catches: a loader that needs the login environment, drops a setting, or runs file content."""
     import subprocess
 
@@ -867,7 +945,7 @@ def test_pilot_jobs__generated_prefix__empty_environment_sees_all_eight_settings
         ["/bin/zsh", "-c", probe], env={}, capture_output=True, text=True, timeout=20, check=False
     )
     assert result.returncode == 0, result.stderr
-    assert result.stdout.split("\n")[:8] == list(SETTINGS.values())
+    assert result.stdout.split("\n")[: len(SETTINGS)] == list(SETTINGS.values())
     assert not marker.exists()
 
 
@@ -878,12 +956,12 @@ def test_pilot_jobs__generated_command__runs_with_an_empty_environment(inputs, c
     env = settings_file(inputs)
     assert cli(jobs_argv(inputs, "--env-file", str(env))) == 0
     shell = job_shell(json.loads(capsys.readouterr().out))
-    body = shell.split(" && exec ", 1)[0] + ' && printf "%s" "$PWD" "$PLAYGROUND_HERMES_ENDPOINT"'
+    body = shell.split(" && exec ", 1)[0] + ' && printf "%s" "$PWD" "$PLAYGROUND_HERMES_CHECKOUT"'
     result = subprocess.run(
         ["/bin/zsh", "-c", body], env={}, capture_output=True, text=True, timeout=20, check=False
     )
     assert result.returncode == 0, result.stderr
-    assert result.stdout == str(REPO.resolve()) + SETTINGS["PLAYGROUND_HERMES_ENDPOINT"]
+    assert result.stdout == str(REPO.resolve()) + SETTINGS["PLAYGROUND_HERMES_CHECKOUT"]
 
 
 def test_pilot_jobs__missing_repo_setting__job_stops_before_exec(inputs, capsys):
@@ -930,12 +1008,6 @@ def test_env_file__bad_line__refused_before_any_job_is_written(inputs, extra, me
 def test_env_file__bad_value__refused(inputs, value, message):
     env = settings_file(inputs, {**SETTINGS, "PLAYGROUND_RECORDS": value})
     with pytest.raises(ValueError, match=message):
-        cli(jobs_argv(inputs, "--env-file", str(env)))
-
-
-def test_env_file__endpoint_must_be_a_url(inputs):
-    env = settings_file(inputs, {**SETTINGS, "PLAYGROUND_HERMES_ENDPOINT": "/not/a/url"})
-    with pytest.raises(ValueError, match="http URL"):
         cli(jobs_argv(inputs, "--env-file", str(env)))
 
 

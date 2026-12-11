@@ -35,6 +35,7 @@ from .pascal.activity import Activity, Monitor, PriorityHost
 from .pascal.builders import BUILDER_IDENTITIES, select_builder_profile
 from .pascal.gateway import HermesGateway
 from .pascal.profile import Profile
+from .private_gateway import HermesRuntime, PrivateGateway
 from .records import Records
 from .review import ReviewLoop
 from .reviewer_live import DEFAULT_ENDPOINT, _write_private, installed_digest, ollama_version
@@ -58,8 +59,8 @@ TOOL_CALLS = 200
 REPAIR_ROUNDS = {"single": 0, "solo": 1, "full": 1}
 assert REVIEWER in PILOT_REVIEWER_MODELS
 
-# The eight plain settings a night job needs. The one settings file may hold
-# these and nothing else; no secret belongs in it (the key stays in its own file).
+# The seven plain settings a night job needs. The one settings file may hold
+# these and nothing else; no secret belongs in it.
 ENV_KEYS = (
     "PLAYGROUND_REPO",
     "PLAYGROUND_RECORDS",
@@ -67,8 +68,7 @@ ENV_KEYS = (
     "PLAYGROUND_NIGHTSHIFT_CONFIG",
     "PLAYGROUND_BROWSER_CONFIG",
     "PLAYGROUND_PROFILE_SOURCE",
-    "PLAYGROUND_HERMES_ENDPOINT",
-    "PLAYGROUND_HERMES_KEY_FILE",
+    "PLAYGROUND_HERMES_CHECKOUT",
 )
 # Command-line option -> its setting, for the options that have one.
 SETTING_OPTIONS = {
@@ -77,10 +77,8 @@ SETTING_OPTIONS = {
     "nightshift_config": "PLAYGROUND_NIGHTSHIFT_CONFIG",
     "browser_config": "PLAYGROUND_BROWSER_CONFIG",
     "profile_source": "PLAYGROUND_PROFILE_SOURCE",
-    "hermes_endpoint": "PLAYGROUND_HERMES_ENDPOINT",
-    "hermes_key_file": "PLAYGROUND_HERMES_KEY_FILE",
+    "hermes_checkout": "PLAYGROUND_HERMES_CHECKOUT",
 }
-URL_KEYS = {"PLAYGROUND_HERMES_ENDPOINT"}
 
 
 @dataclass
@@ -94,6 +92,7 @@ class Environment:
     read_idle: object  # callable returning seconds since last input, or None for macOS
     browser: object  # callable(records, attempt_id, bundle) -> BrowserChecker-like
     tools: object  # callable(workspace) -> confined page tools
+    gateway: object  # callable(selected profile, args) -> the arm's private Hermes gateway
 
 
 ENV_FILE_HELP = "settings file of PLAYGROUND_* lines; each generated job loads it before it starts"
@@ -113,8 +112,7 @@ def add_arm_arguments(parser):
     parser.add_argument("--nightshift-config", type=Path, default=None)
     parser.add_argument("--browser-config", type=Path, default=None)
     parser.add_argument("--profile-source", type=Path, default=None)
-    parser.add_argument("--hermes-endpoint", default=None)
-    parser.add_argument("--hermes-key-file", type=Path, default=None)
+    parser.add_argument("--hermes-checkout", type=Path, default=None, help="installed Hermes checkout")
 
 
 def add_jobs_arguments(parser):
@@ -138,7 +136,7 @@ def read_env_file(path):
     """Validate the settings file and return its absolute path and settings.
 
     A regular file (not a link) owned by this user that nobody else can write,
-    holding only KEY=VALUE lines for the eight PLAYGROUND_ names. Values are
+    holding only KEY=VALUE lines for the seven PLAYGROUND_ names. Values are
     literal text: no quotes, no expansion. Comments and blank lines are fine.
     """
     path = Path(os.path.abspath(os.path.expanduser(path)))
@@ -168,10 +166,7 @@ def read_env_file(path):
             raise ValueError(f"{where}: {key} is set twice")
         if not value or any(ord(c) < 32 or ord(c) == 127 or c in "'\"" for c in value):
             raise ValueError(f"{where}: {key} needs a plain value with no quotes or control characters")
-        if key in URL_KEYS:
-            if not value.startswith(("http://", "https://")):
-                raise ValueError(f"{where}: {key} must be an http URL")
-        elif not value.startswith("/"):
+        if not value.startswith("/"):
             raise ValueError(f"{where}: {key} must be an absolute path")
         settings[key] = value
     return path, settings
@@ -180,7 +175,7 @@ def read_env_file(path):
 def env_loader(path):
     """Shell text that exports the file's settings without evaluating any of it.
 
-    Each line is checked against the eight known names and exported as the
+    Each line is checked against the seven known names and exported as the
     literal text it holds. Anything else, comments included, is skipped.
     """
     names = "|".join(f"{key}=*" for key in ENV_KEYS)
@@ -200,9 +195,7 @@ def resolve_settings(args):
         if not hasattr(args, option) or getattr(args, option) is not None:
             continue
         value = file_settings.get(key) or os.environ.get(key)
-        if value is not None and option != "hermes_endpoint":
-            value = Path(value)
-        setattr(args, option, value)
+        setattr(args, option, Path(value) if value is not None else None)
 
 
 def _slug(value):
@@ -259,14 +252,6 @@ def _private_file(path, what):
     return resolved
 
 
-def read_key(path):
-    """The Playground profile's API key, from an explicit private file. No Hermes state is read."""
-    key = _private_file(path, "Hermes key file").read_text().strip()
-    if not key or "\n" in key:
-        raise ValueError("Hermes key file must hold one key")
-    return key
-
-
 def live_environment(args):
     """Wire the real clock, host, Nightshift readers, browser and page tools. Starts nothing."""
     from importlib import import_module
@@ -289,6 +274,12 @@ def live_environment(args):
         None,
         browser_factory(json.loads(Path(args.browser_config).read_text())),
         lambda workspace: FileTools(workspace, Shelf()),
+        lambda profile, args: PrivateGateway(
+            HermesRuntime(args.hermes_checkout),
+            profile,
+            model_endpoint=args.ollama_endpoint,
+            lease_seconds=JOB_CAP_MINUTES * 60,
+        ),
     )
 
 
@@ -375,7 +366,27 @@ def run_arm(args, env, records):
         "completed": False,
     }
 
+    private, released = None, []
+
+    def stop_private():
+        """Reap the arm's gateway once, on whichever path reaches here first, and record the proof."""
+        if private is not None and not released:
+            memory = None
+            try:
+                memory = round(private.memory()[1], 1)
+            except Exception:  # a missed reading must not block cleanup
+                pass
+            released.append(private.stop())
+            summary["gateway"] = {
+                **summary.get("gateway", {}),
+                **released[0],
+                "code_sha256": private.code_sha256,
+                "memory_mib_at_stop": memory,
+            }
+        return released[0]["released"] if released else True
+
     def done(reason, **extra):
+        stop_private()
         summary.update(reason=reason, **extra)
         return summary, _write_private(records.root, "pilot", attempt_id, summary)
 
@@ -397,7 +408,8 @@ def run_arm(args, env, records):
         staged = Profile(args.profile_source).stage(profiles / attempt_id)
         selected = select_builder_profile(staged, BUILDER)
         activity = Activity()
-        gateway = HermesGateway(selected, activity, args.hermes_endpoint, read_key(args.hermes_key_file))
+        private = env.gateway(selected, args)
+        gateway = HermesGateway(selected, activity, private.endpoint, private.api_key)
         spec = arm_spec(
             attempt_id=attempt_id,
             arm=args.arm,
@@ -414,6 +426,7 @@ def run_arm(args, env, records):
                 "ollama_version": version,
                 "builder_ollama_digest": builder_digest,
                 "builder_identity": BUILDER,
+                "hermes_code_sha256": private.prepare(),
             },
         )
         tenant = Tenant(env.clock, env.host, env.rules, env.schedule, spec, peak_gib=PEAK_GIB)
@@ -429,6 +442,11 @@ def run_arm(args, env, records):
             error=reason or f"{type(exc).__name__}: {exc}",
             **extra,
         )
+    try:
+        private.start()  # only an admitted arm gets a gateway
+        summary["gateway"] = {"memory_mib_at_start": round(private.memory()[1], 1)}
+    except Exception as exc:
+        return done("gateway_start_error", error=f"{type(exc).__name__}: {exc}")
     workspace = records.root / "pilot-pages" / attempt_id
     services = Services(
         env.clock,
@@ -444,7 +462,8 @@ def run_arm(args, env, records):
         record = run_attempt(admitted, ReviewLoop(), services, records)
     finally:
         services.activity_monitor.close()
-        gateway.close()
+        gateway.close()  # cancels any owned run first
+        stop_private()
     return done("completed", completed=True, **_summary(record))
 
 
@@ -560,13 +579,12 @@ def main(args, env=None, *, runner=subprocess.run):
                 "nightshift_config",
                 "browser_config",
                 "profile_source",
-                "hermes_endpoint",
-                "hermes_key_file",
+                "hermes_checkout",
             ],
         )
         result, path = run_arm(args, env or live_environment(args), records)
         print(json.dumps({**result, "written_to": str(path)}, indent=2, sort_keys=True, default=str))
-        return 0 if result["completed"] else 1
+        return 0 if result["completed"] and result.get("gateway", {}).get("released", True) else 1
     jobs = render_jobs(args, records)
     paths = write_jobs(jobs, records)
     output = {

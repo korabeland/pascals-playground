@@ -24,6 +24,10 @@ playground/
   scoring.py         P4R cohorts, the fixed success bar and the pilot's per-arm measures
   model_swap.py      one local model at a time for the pilot's full arm
   pilot.py           pilot-arm and pilot-jobs commands
+  private_gateway.py an arm's own Hermes gateway: staging, lifecycle, memory reading
+  gateway_guard.py   separate process that reaps that gateway when the arm ends or dies
+  first_run.py       check-pilot-first-run: the daytime first-call check
+  model_stub.py      loopback stand-in for the model server
   pascal/            frozen Pascal adapter with source hashes
 tests/
   conftest.py        shared offline attempt setup
@@ -34,6 +38,8 @@ tests/
   test_review.py     P4R loop, packs, limits, calibration and scoring with fakes
   test_pilot.py      pilot arms, swap order, night rules and scoring with fakes
   test_pilot_live.py pilot commands against fake Hermes, Ollama and Nightshift
+  test_private_gateway.py  the private gateway against a fake Hermes: isolation, arm-kill cleanup, network confinement
+  test_first_run.py  the daytime first-call check
 ```
 
 P3 checker tests and page fixtures use `tests/checker/`, `tests/fixtures/known-good/` and `tests/fixtures/broken/`. Broken fixtures contain an exact expected finding and one deterministic edit to a known-good page. The materializer refuses ambiguous edits. The fakes power the runner safety tests, so they live in the runtime package rather than being duplicated under tests.

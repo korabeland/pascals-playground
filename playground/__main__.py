@@ -5,7 +5,7 @@ import json
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import pilot, reviewer_live
+from . import first_run, pilot, reviewer_live
 from .check_admission import check_pilot_admission
 from .records import Records
 from .scoring import score
@@ -31,6 +31,11 @@ def parser():
     )
     admission.add_argument("--snapshot", type=Path, required=True, help="saved Nightshift occupancy JSON")
     admission.add_argument("--arm", choices=("full", "single", "solo"), default="full")
+    first = commands.add_parser(
+        "check-pilot-first-run",
+        help="daytime check of an arm's private Hermes gateway and first Runs API call, using a model stub",
+    )
+    first_run.add_arguments(first)
     jobs = commands.add_parser(
         "pilot-jobs", help="render, and optionally submit, one task's three pilot jobs"
     )
@@ -42,6 +47,8 @@ def main(argv=None, environment=None, *, runner=None):
     args = parser().parse_args(argv)
     if args.command == "check-pilot-admission":
         return check_pilot_admission(args.snapshot, args.arm)
+    if args.command == "check-pilot-first-run":
+        return first_run.main(args)
     if args.command.startswith("reviewer-"):
         return reviewer_live.main(args, environment)
     if args.command.startswith("pilot-"):

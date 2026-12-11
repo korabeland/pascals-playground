@@ -18,6 +18,8 @@ Phase 4R adds the review loop. A local reviewer, in its own fresh conversation, 
 
 The untrained diagnostician pilot runs three arms per task on the review loop and the live 27B builder route: the first draft alone, one repair from the checker's report, and one repair from a 9B reviewer's note. The 27B and the 9B are never loaded together. `pilot-jobs` renders and submits the three night jobs, and `score` reports each arm's first-repair pass rate. `pilot-jobs` can load its settings from a file and include it in each job. See [docs/diagnostician-pilot.md](docs/diagnostician-pilot.md). It has not been run live.
 
+Each pilot arm starts its own private Hermes gateway, serving only the Runs API, because Pascal's own gateway is shut down overnight; see [docs/private-gateway.md](docs/private-gateway.md). Check an arm's first Hermes call during the day, with no model and no change to Pascal, using `python3 -m playground check-pilot-first-run --arm solo`.
+
 Check a pilot arm's admission against a saved occupancy snapshot during the day with `python3 -m playground check-pilot-admission --snapshot tests/fixtures/nightshift-2026-12-08-2201.json --arm full`. The command exercises Playground's admission rules with fixed resource readings and makes no live Nightshift or model calls; it prints `admitted` or the blocking unit.
 
 The contracts are `docs/brainstorms/2026-10-23-pascals-playground-requirements.md` and `docs/brainstorms/2026-11-03-pascals-playground-p0-amendment.md`. Their phase-approval statements describe the earlier document-only stage. The runner and remaining live integration boundaries are described in [docs/runner.md](docs/runner.md). The staged wiring and its proof limits are described in [docs/pascal-p2.md](docs/pascal-p2.md).

@@ -1,0 +1,92 @@
+"""A fake Hermes gateway: only the routes and files the private-gateway supervisor and client use."""
+
+import json
+import os
+import subprocess
+import sys
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+home = Path(os.environ["HERMES_HOME"])
+profile = home / "profiles/playground"
+key = (profile / ".env").read_text().strip().split("=", 1)[1]
+model = json.loads((profile / "config.yaml").read_text())["model"]["default"]
+code_root = Path(__file__).resolve().parents[1]
+options = {}
+for path in (
+    Path(__file__).parent / "fake.json",
+    home / "fake.json",
+):  # test switches, read from either place
+    options.update(json.loads(path.read_text()) if path.exists() else {})
+if options.get("startup_exit"):
+    sys.exit(options["startup_exit"])
+port = int(os.environ["API_SERVER_PORT"])
+(home / "seen.json").write_text(
+    json.dumps(
+        {"env": dict(os.environ), "argv": sys.argv, "code_root_has_env": (code_root / ".env").exists()}
+    )
+)
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *_):
+        pass
+
+    def send(self, value, code=200):
+        data = json.dumps(value).encode()
+        self.send_response(code)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def route(self, method):
+        if self.headers.get("Authorization") != "Bearer " + key:
+            return self.send({"error": "bad key"}, 401)
+        path = self.path.removeprefix("/p/playground")
+        self.rfile.read(int(self.headers.get("Content-Length", "0")))
+        if path == "/v1/capabilities":
+            return self.send(
+                {
+                    "platform": "hermes-agent",
+                    "features": dict.fromkeys(("run_submission", "run_status", "run_stop"), True),
+                }
+            )
+        if path == "/v1/toolsets":
+            enabled = options.get("toolset_enabled", False)
+            return self.send({"data": [{"name": "web", "enabled": enabled, "tools": ["web_search"]}]})
+        if path == "/v1/skills":
+            return self.send({"data": [{"name": "playground-safety"}]})
+        if method == "POST" and path == "/v1/runs":
+            model_url = json.loads((profile / "config.yaml").read_text())["model"]["base_url"]
+            urllib.request.urlopen(
+                urllib.request.Request(model_url + "/chat/completions", b"{}"), timeout=5
+            ).read()
+            return self.send({"run_id": "run_1", "status": "started"}, 202)
+        if method == "POST" and path == "/v1/runs/run_1/stop":
+            return self.send({"status": "stopping"})
+        if method == "GET" and path == "/v1/runs/run_1":
+            done = {"status": "completed", "output": "fake reply", "usage": {"output_tokens": 4}}
+            return self.send({**done, "runtime": {"provider": "custom", "model": model}})
+        return self.send({"error": "not found"}, 404)
+
+    def do_GET(self):
+        self.route("GET")
+
+    def do_POST(self):
+        self.route("POST")
+
+
+try:
+    server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+except OSError:
+    print("api_server: port in use", flush=True)
+    sys.exit(78)
+if options.get("escapee"):  # a descendant that leaves the gateway's process group
+    code = "import time; time.sleep(600)"
+    escapee = subprocess.Popen([sys.executable, "-c", code], start_new_session=True)
+    (home / "escapee.pid").write_text(str(escapee.pid))
+platforms = {"api_server": {"state": "connected", "listener_base": f"http://127.0.0.1:{port}"}}
+platforms.update({name: {"state": "connected"} for name in options.get("platforms", [])})
+(home / "gateway_state.json").write_text(json.dumps({"platforms": platforms, "pid": os.getpid()}))
+server.serve_forever()

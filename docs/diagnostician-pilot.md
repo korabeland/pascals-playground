@@ -126,7 +126,7 @@ which Nightshift needs. Its declared values:
 | `priority` | `playground`, with `on_preempt = "kill-safe"` |
 
 Each job runs through `/bin/zsh -lc`. Without `--env-file`, the login shell
-must define the eight settings below. With `--env-file`, the job reads them
+must define the seven settings below. With `--env-file`, the job reads them
 from that one file instead, so it works with an empty login environment. The
 login shell is not touched.
 
@@ -140,30 +140,29 @@ The settings are:
 | `PLAYGROUND_NIGHTSHIFT_CONFIG` | Nightshift `nightshift.toml` |
 | `PLAYGROUND_BROWSER_CONFIG` | approved browser host JSON |
 | `PLAYGROUND_PROFILE_SOURCE` | the frozen Playground profile folder that P5 uses; each attempt stages a new private copy |
-| `PLAYGROUND_HERMES_ENDPOINT` | the loopback Hermes URL ending in `/p/playground` |
-| `PLAYGROUND_HERMES_KEY_FILE` | a file readable only by its owner, holding the Playground profile's API key |
+| `PLAYGROUND_HERMES_CHECKOUT` | the installed Hermes checkout (with its `venv`); each arm starts its own private gateway from a credential-free copy of its code, see [private-gateway.md](private-gateway.md) |
 
 ### The settings file
 
 `pilot-jobs --env-file <path>` names a plain file such as
-`~/.config/playground/env`. It holds `KEY=VALUE` lines for the eight names
+`~/.config/playground/env`. It holds `KEY=VALUE` lines for the seven names
 above, plus comments (`#`) and blank lines. Values are literal text: no quotes,
-no `$` expansion. Paths must be absolute and the Hermes endpoint must be an
-`http` or `https` URL. It holds no secret; the Hermes key stays in its own key file.
+no `$` expansion. Paths must be absolute. It holds no secret; each arm makes
+its own Hermes key.
 
 The command refuses the file, with a message that names it, unless it:
 
 - exists and is a regular file, not a symbolic link;
 - is owned by the current user;
 - is not writable by group or others;
-- has only the eight names, each at most once, and no other kind of line.
+- has only the seven names, each at most once, and no other kind of line.
 
 The job stores the file's absolute path. Before it changes into
 `$PLAYGROUND_REPO`, the job's shell reads the file line by line. It exports a
-line only if it starts with one of the eight names, and it never evaluates the
+line only if it starts with one of the seven names, and it never evaluates the
 text. The job stops if the file is gone or `PLAYGROUND_REPO` is unset. The
 file is read again each night, so later edits apply to jobs already queued; the
-shell loader still accepts only the eight names.
+shell loader still accepts only the seven names.
 
 The generated job shell loads these settings before starting `pilot-arm`. The
 arm command uses its explicit flags first, then the `PLAYGROUND_` environment.
@@ -173,8 +172,9 @@ executable and runs Python 3.11 or newer. On macOS, `PYTHONEXECUTABLE` can
 change the path Python reports. The option only changes how settings are
 loaded.
 
-The key file must be outside the repository and outside `~/.hermes`. The
-command never reads the Hermes home, its `.env` file or a credential store.
+The command never reads the live Hermes home, its `.env` file or a credential
+store. The arm's private gateway runs from a copy of the Hermes code that holds
+no `.env` file.
 
 Each arm writes a short summary to `<records>/pilot/<attempt id>.json` and
 prints it. Exit status 0 means the attempt ran to a closed record. It says
@@ -208,15 +208,19 @@ success bar.
 These are lab steps. This change edits no Hermes profile, Ollama setting,
 Nightshift configuration, schedule or launchd job.
 
-1. Confirm that the Hermes `playground` profile can serve the 27B, as
-   [p5-live.md](p5-live.md) already requires.
-2. Confirm that Hermes serves the builder through the same local Ollama. If it
-   does not, every full-arm attempt stops with `builder_residency_unproven`
-   before the 9B request.
+1. Run `python3 -m playground check-pilot-first-run --arm solo` in the
+   daytime. It needs no model and does not touch Pascal's gateway; see
+   [private-gateway.md](private-gateway.md). A `PASS` line means the arm can
+   start its gateway, pass the client's preflight and submit a run.
+2. Confirm that Ollama can serve the 27B under the exact name the pilot
+   expects. The arm's private gateway sends its model calls to the same local
+   Ollama (`--ollama-endpoint`) that the residency checks read. If Ollama does
+   not hold the builder after a run starts, every full-arm attempt stops with
+   `builder_residency_unproven` before the 9B request.
 3. Confirm the Ollama version pin.
 4. Write the settings file (for example `~/.config/playground/env`) with the
-   eight settings, readable by you and not writable by others, and pass it to
-   `pilot-jobs --env-file`. Without it, define the eight settings in the login
+   seven settings, readable by you and not writable by others, and pass it to
+   `pilot-jobs --env-file`. Without it, define the seven settings in the login
    shell.
 5. Read the first night's swap seconds before trusting the arms' timing.
 

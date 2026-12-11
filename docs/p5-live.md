@@ -17,7 +17,10 @@ arms. See [diagnostician-pilot.md](diagnostician-pilot.md).
 
 The Hermes URL must use loopback and the named `playground` profile. The caller
 supplies that profile's API key; no Hermes home, `.env` file or credential store
-is read. Before a run, the adapter checks the v0.23 capabilities and reads the
+is read. The diagnostician pilot supplies both itself: each arm starts a private
+Hermes gateway for its own length, as [private-gateway.md](private-gateway.md)
+describes, so Pascal's nightly gateway shutdown cannot refuse its first call.
+Before a run, the adapter checks the v0.23 capabilities and reads the
 profile's toolset and skill lists. It refuses any enabled toolset with tools and
 any skill list other than the single frozen `playground-safety` skill. It sends
 the frozen profile's model, provider, thinking setting and instructions. The
@@ -31,10 +34,10 @@ the profile identity and resolved model digest, so the attempt approval binds
 the chosen builder. The stored cohort includes builder identity. The 35B
 identity keeps its existing profile hash and request settings.
 
-Before a real 27B attempt, the operator must confirm that the named Hermes
-`playground` profile can serve the selected model. If Hermes requires a
-model-specific profile, the operator must prepare and review that profile
-before admission. This change does not create or edit a Hermes profile.
+A pilot arm's private gateway is staged from the frozen profile with the
+selected 27B as its model, so no Hermes profile has to be prepared for it. Other
+callers of this route still need a named Hermes profile that can serve the
+selected model, which this change does not create or edit.
 
 The v0.23 request accepts `model_options.max_tokens` without applying it to
 agent construction. The adapter therefore rejects replies whose reported token

@@ -12,7 +12,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from playground.nightshift import NightshiftRules, job_toml
+from playground.nightshift import NightshiftRules, Stop, job_toml
 
 
 @pytest.mark.skipif(
@@ -70,7 +70,9 @@ def test_nightshift__actual_submission_and_live_admission__synthetic_state_only(
     assert not rules.evaluate(replace(inputs, stop_admitting=True)).admitted
     assert not rules.evaluate(replace(inputs, minutes_to_vacate=0)).admitted
     client.aux = 43
-    assert not tenant.priority().night_admitted
+    refused, _, _ = tenant_rig(rules=rules)
+    with pytest.raises(Stop, match="night_admission_lost"):
+        refused.prepare(["/usr/bin/false"])
 
 
 @pytest.mark.skipif(

@@ -66,8 +66,9 @@ including across daylight saving changes. It calls Nightshift's actual
 `gather_admission_inputs` and `evaluate_admission`, alongside the conservative
 approved ceiling `48 - 4 - max(9, live aux GiB)`. Smaller configured budgets remain
 binding. Every preparation uses Nightshift's actual `validate_submission`, with
-that live ceiling. Every runner priority poll repeats admission. Any refusal is
-sticky for that tenant instance. Unknown readers fail closed.
+that live ceiling. Preparation checks admission; running priority polls check
+protected jobs and schedule state. Any refusal is sticky for that tenant
+instance. Unknown readers fail closed.
 
 The existing runner cancels only its owned request and tools. Its process
 supervisor supplies the existing kill backstop. At 06:00 the tenant refuses work

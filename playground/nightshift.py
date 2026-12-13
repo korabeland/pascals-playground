@@ -177,7 +177,9 @@ class NightshiftRules:
 
 
 class Tenant:
-    """Rechecked at preparation, runner admission, and every running poll.
+    """Admission is rechecked at preparation and runner start.
+
+    Running polls recheck protected jobs and schedule state.
 
     schedule() and rules are injected service boundaries. A successful prepare
     returns data only. Live submission is explicit and goes through Nightshift's
@@ -215,7 +217,7 @@ class Tenant:
         self.closed = None
         self._closed_blocking = None
 
-    def _check(self):
+    def _check(self, running=False):
         if self.closed:
             raise Stop(self.closed, "operational_abort", blocking=self._closed_blocking)
         try:
@@ -302,6 +304,8 @@ class Tenant:
                     )
             if blocking:
                 raise Stop("protected_job", "operational_abort", blocking=blocking)
+            if running:
+                return None
             job = {"peak_gb": self.peak_gib, "duration_cap_min": self.spec.limits.elapsed_seconds / 60}
             inputs = self.rules.gather(job, self.deadline)
             values = (inputs.aux_resident_gb, inputs.resident_total_gb, inputs.total_gb, inputs.headroom_gb)
@@ -416,7 +420,7 @@ class Tenant:
     def priority(self):
         base = self.host.priority()
         try:
-            self._check()
+            self._check(running=True)
         except Stop:
             return replace(base, night_admitted=False)
         return base

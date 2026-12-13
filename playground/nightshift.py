@@ -177,7 +177,9 @@ class NightshiftRules:
 
 
 class Tenant:
-    """Rechecked at preparation, runner admission, and every running poll.
+    """Admission is rechecked at preparation and runner start.
+
+    Running polls recheck protected jobs and schedule state.
 
     schedule() and rules are injected service boundaries. A successful prepare
     returns data only. Live submission is explicit and goes through Nightshift's

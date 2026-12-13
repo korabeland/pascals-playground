@@ -539,13 +539,35 @@ def test_tenant__identical_attempt_after_restart__refused_as_repeat(tenant_rig, 
 
 
 def test_tenant__admission_lost__never_reopens(tenant_rig):
-    rules = FakeAdmission()
-    tenant, _, _ = tenant_rig(rules=rules)
+    class CountingAdmission(FakeAdmission):
+        def __init__(self, **kwargs):
+            super().__init__(**kwargs)
+            self.gathers = 0
+
+        def gather(self, job, deadline):
+            self.gathers += 1
+            return super().gather(job, deadline)
+
+    active = ProtectedJob("hermes", "scheduled-job", active=True)
+    rules = CountingAdmission()
+    tenant, clock, _ = tenant_rig(state_changes=[(5, {"jobs": (active,)}), (10, {"jobs": ()})], rules=rules)
     tenant.prepare(["/usr/bin/false"])
-    rules.available = False
+    assert rules.gathers == 1
+    assert tenant.priority().night_admitted
+    assert rules.gathers == 1
+
+    clock.sleep(5)
     assert not tenant.priority().night_admitted
-    rules.available = True
+    assert tenant.closed == "protected_job"
+    assert rules.gathers == 1
+    clock.sleep(5)
     assert not tenant.priority().night_admitted
+
+    resident_builder = CountingAdmission(available=False)
+    refused, _, _ = tenant_rig(rules=resident_builder)
+    with pytest.raises(Stop, match="night_admission_lost"):
+        refused.prepare(["/usr/bin/false"])
+    assert resident_builder.gathers == 1
 
 
 def test_tenant__rung_approval_reused_next_night__changed_inputs_refused(tenant_rig):

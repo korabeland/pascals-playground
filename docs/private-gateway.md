@@ -71,7 +71,8 @@ up by the guard without exporting gateway evidence.
 The client reads a run's status with a 250 ms socket timeout. Hermes sets an
 agent up synchronously when a run starts, so a healthy run can be too busy to
 answer one read. A socket timeout on that read-only request is now read once
-more for the same run id. A second timeout, a terminal `failed` status, an
+more for the same run id. The retry timeout is at most 250 ms and can be
+shorter when less time remains. A second timeout, a terminal `failed` status, an
 expired request deadline or a requested cancellation still fails the run as
 before. Submission and stop calls are never retried, and no timeout value
 changed.
@@ -91,9 +92,8 @@ closed and no process left, it copies two files into
 
 - `gateway-run-status.json`: the rows for this arm's runs from Hermes's own
   `runs_idempotency.db` (run id, timestamps and the public status JSON). The
-  scope, idempotency key and fingerprint columns are not copied, string values
-  are cut at 4096 characters, fields named like a key, token, secret, password
-  or credential are masked, and the file is refused above 256 KiB.
+  scope, idempotency key and fingerprint columns are not copied. Fields named
+  like a key, token, secret, password or credential are masked.
 - `gateway.log`: the newest 256 KiB of the gateway log, with the client's key
   and any `Bearer` value or `API_SERVER_KEY` value masked.
 

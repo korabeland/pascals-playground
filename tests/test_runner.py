@@ -1029,7 +1029,14 @@ def test_pressure__only_warning_during_the_builder_load_passes(pressure, loading
 
     spec = SimpleNamespace(limits=Limits())
     call = lambda: Guard.validate_reading(  # noqa: E731
-        spec, reading, 10.0, admission=admission, swaps=[], emit=lambda *_: None, builder_loading=loading
+        spec,
+        reading,
+        10.0,
+        admission=admission,
+        swaps=[],
+        emit=lambda *_: None,
+        builder_loading=loading,
+        builder_request_at=10.0 if loading else None,
     )
     if passes:
         call()
@@ -1044,7 +1051,8 @@ def test_pressure__warning_reading_is_classified_by_observation_time():
     from playground.contracts import Limits
 
     reading = {
-        "at": 10.0,
+        "at": 9.5,
+        "pressure_at": 10.5,
         "pressure": "warning",
         "free_gib": 20.0,
         "swap_gib": 0.0,
@@ -1055,7 +1063,26 @@ def test_pressure__warning_reading_is_classified_by_observation_time():
         "cause": "self",
     }
     spec = SimpleNamespace(limits=Limits())
-    args = dict(admission=False, swaps=[], emit=lambda *_: None, builder_loading=True)
+    args = dict(admission=False, swaps=[], emit=lambda *_: None, builder_loading=True, builder_request_at=10.0)
     Guard.validate_reading(spec, reading, 12.0, builder_reply_at=11.0, **args)
     with pytest.raises(Stop, match="memory_pressure"):
-        Guard.validate_reading(spec, reading, 12.0, builder_reply_at=9.0, **args)
+        Guard.validate_reading(spec, dict(reading, pressure_at=11.5), 12.0, builder_reply_at=11.0, **args)
+    Guard.validate_reading(
+        spec,
+        reading,
+        12.0,
+        admission=False,
+        swaps=[],
+        emit=lambda *_: None,
+        builder_request_failed=True,
+    )
+    with pytest.raises(Stop, match="memory_pressure"):
+        Guard.validate_reading(
+            spec,
+            dict(reading, pressure="critical"),
+            12.0,
+            admission=False,
+            swaps=[],
+            emit=lambda *_: None,
+            builder_request_failed=True,
+        )

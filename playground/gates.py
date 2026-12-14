@@ -57,6 +57,19 @@ def night_key(now):
     return (local.date() - timedelta(days=local.hour < 6)).isoformat()
 
 
+def warning_reading_allowed(reading, request_at, reply_at=None, *, loading=False):
+    data = dict(reading) if isinstance(reading, dict) else vars(reading)
+    measured_at = data.get("pressure_at")
+    if measured_at is None:
+        measured_at = data["at"]
+    return (
+        request_at is not None
+        and (loading or reply_at is not None)
+        and measured_at >= request_at
+        and (reply_at is None or measured_at < reply_at)
+    )
+
+
 class Guard:
     def __init__(self, spec: Spec, clock, host, gateway, emit, lease, reviewer=None):
         self.spec, self.clock, self.host, self.gateway = spec, clock, host, gateway
@@ -65,8 +78,8 @@ class Guard:
         self.started = clock.monotonic()
         self.swaps = []
         self.last_sample = None
-        self.builder_loading = False  # the Hermes builder's first request is in flight
-        self.builder_loaded = False  # its first reply has arrived; never reopened
+        self.builder_loading = False
+        self.builder_request_at = None
         self.builder_reply_at = None
 
     @staticmethod
@@ -122,13 +135,30 @@ class Guard:
                 if isinstance(reading, dict)
                 else tuple(getattr(reading, key) for key in keys)
             )
+            pressure_at = (
+                reading.get("pressure_at")
+                if isinstance(reading, dict)
+                else getattr(reading, "pressure_at", None)
+            )
+            if pressure_at is not None and (not math.isfinite(pressure_at) or pressure_at < 0):
+                return False
             return all(math.isfinite(value) and value >= 0 for value in values)
         except (AttributeError, KeyError, TypeError, ValueError):
             return False
 
     @staticmethod
     def validate_reading(
-        spec, reading, mono, *, admission=False, swaps, emit, builder_loading=False, builder_reply_at=None
+        spec,
+        reading,
+        mono,
+        *,
+        admission=False,
+        swaps,
+        emit,
+        builder_loading=False,
+        builder_request_at=None,
+        builder_reply_at=None,
+        builder_request_failed=False,
     ):
         if not Guard.valid_reading(reading):
             raise Stop("invalid_reading", "setup_failure" if admission else "failed")
@@ -148,13 +178,11 @@ class Guard:
         # While the builder model loads (its first request up to its first reply) macOS may report
         # "warning"; that alone is not a stop. "critical", any other reading, and every other time
         # (admission included) still need "normal".
-        warning_during_load = (
-            (builder_loading or builder_reply_at is not None)
-            and not admission
-            and pressure == "warning"
-            and (builder_reply_at is None or at < builder_reply_at)
+        warning_during_load = not admission and pressure == "warning" and warning_reading_allowed(
+            data, builder_request_at, builder_reply_at, loading=builder_loading
         )
-        if pressure != "normal" and not warning_during_load:
+        failed_request_warning = builder_request_failed and pressure == "warning"
+        if pressure != "normal" and not (warning_during_load or failed_request_warning):
             raise Stop("memory_pressure", outcome)
         if not data.get("mains"):
             raise Stop("mains_lost", "setup_failure" if admission else "operational_abort")
@@ -244,6 +272,7 @@ class Guard:
                 swaps=self.swaps,
                 emit=self.emit,
                 builder_loading=self.builder_loading,
+                builder_request_at=self.builder_request_at,
                 builder_reply_at=self.builder_reply_at,
             )
 
@@ -256,14 +285,18 @@ class Guard:
                 if self.reviewer is None or self.reviewer.identity() != expected:
                     raise Stop("configuration_drift", "setup_failure")
 
-    def open_builder_load(self):
-        if not self.builder_loaded:
+    def open_builder_load(self, request_at):
+        if self.builder_request_at is None:
+            self.builder_request_at = request_at
             self.builder_loading = True
 
-    def close_builder_load(self):
-        if not self.builder_loaded:
-            self.builder_reply_at = self.clock.monotonic()
-        self.builder_loading, self.builder_loaded = False, True
+    def close_builder_load(self, reply_at):
+        if self.builder_reply_at is None:
+            self.builder_reply_at = reply_at
+        self.builder_loading = False
+
+    def fail_builder_load(self):
+        self.builder_loading = False
 
     def approval(self):
         a = self.spec.approval

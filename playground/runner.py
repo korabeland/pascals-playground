@@ -12,6 +12,7 @@ from types import SimpleNamespace
 
 from .contracts import Checker, Clock, Gateway, Host, Request, Reviewer, Spec, Tool, Tools
 from .gates import CLEANUP_SECONDS, EASTERN, Guard, Lease, SAMPLE_SECONDS, Stop
+from .gates import warning_reading_allowed
 from .records import Records
 from .pascal.gateway import HermesGateway, HermesRunFailed
 from .transport import HermesControl, OwnedControl, policy
@@ -159,6 +160,8 @@ class Attempt:
         self.requests += 1
         self.role_requests[role] += 1
         deadline = self.services.clock.monotonic() + spec.limits.request_seconds
+        hermes_builder = role == "builder" and isinstance(service, HermesGateway)
+        sent_at = self.services.clock.monotonic()
         self.emit(
             "request",
             {
@@ -166,6 +169,7 @@ class Attempt:
                 "prompt": action.prompt,
                 "cap": cap,
                 "deadline": deadline,
+                "observed_at": sent_at,
                 **({"role": role} if spec.review is not None else {}),
                 **({"images": list(images)} if images else {}),
             },
@@ -175,25 +179,26 @@ class Attempt:
             if role == "reviewer"
             else (lambda: service.begin(request_id, action.prompt, cap, deadline))
         )
-        hermes_builder = role == "builder" and isinstance(service, HermesGateway)
         if isinstance(service, HermesGateway):
             service.run_id_callback = lambda rid, run_id: self.emit(
                 "gateway_run", {"request_id": rid, "run_id": run_id}
             )
         if hermes_builder:
-            self.guard.open_builder_load()  # the builder model loads for this request
+            self.guard.open_builder_load(sent_at)
         self.lease.admit(begin, lambda: service.cancel(request_id))
 
         def poll():
             reply = service.poll(request_id)
+            observed_at = self.services.clock.monotonic() if reply is not None else None
             if reply is not None and hermes_builder:
-                self.guard.close_builder_load()  # after the first reply only "normal" passes
+                self.guard.close_builder_load(observed_at)
             if reply is not None and reply.request_id in self.issued_requests:
                 data = {
                     "request_id": reply.request_id,
                     "text": reply.text,
                     "tokens": reply.tokens,
                     "cut_off": reply.cut_off,
+                    "observed_at": observed_at,
                 }
                 if getattr(reply, "problem", None) is not None:
                     data["problem"] = reply.problem
@@ -206,7 +211,7 @@ class Attempt:
             reply = self.wait(poll, deadline, "request_timeout")
         finally:
             if hermes_builder:
-                self.guard.close_builder_load()
+                self.guard.fail_builder_load()
         if reply.request_id != request_id or reply.request_id in self.seen:
             raise Stop("duplicate_or_foreign_reply")
         self.seen.add(reply.request_id)
@@ -622,7 +627,9 @@ def _reviewer_supervisor_refusal(
     emit_memory,
     emit_invalid_memory,
     builder_loading=False,
+    builder_request_at=None,
     builder_reply_at=None,
+    builder_request_failed=False,
 ):
     """Keep safety checks live while the owned worker waits in blocking HTTP."""
     mono = services.clock.monotonic()
@@ -688,7 +695,9 @@ def _reviewer_supervisor_refusal(
                 swaps=swap_history,
                 emit=emit_memory,
                 builder_loading=builder_loading,
+                builder_request_at=builder_request_at,
                 builder_reply_at=builder_reply_at,
+                builder_request_failed=builder_request_failed,
             )
         except Stop as stop:
             if stop.reason == "invalid_reading":
@@ -753,7 +762,14 @@ def run_attempt(spec: Spec, actions, services: Services, records: Records):
         swap_history = []
         parent_admission = True
         # The Hermes builder's first request up to its first reply, as the worker's events show it.
-        builder_load = {"open": False, "done": False, "request_id": None, "reply_at": None}
+        builder_load = {
+            "loading": False,
+            "done": False,
+            "failed": False,
+            "request_id": None,
+            "request_at": None,
+            "reply_at": None,
+        }
         try:
             if staged:
                 # Construct before fork, start the monitor only after fork.
@@ -789,14 +805,17 @@ def run_attempt(spec: Spec, actions, services: Services, records: Records):
                     control.register_run(data[1]["request_id"], data[1]["run_id"])
                 if hermes_runs and data[0] == "request" and data[1].get("role", "builder") == "builder":
                     if not builder_load["done"] and builder_load["request_id"] is None:
-                        builder_load["open"] = True
+                        builder_load["loading"] = True
                         builder_load["request_id"] = data[1]["id"]
+                        builder_load["request_at"] = data[1].get("observed_at")
                 if hermes_runs and data[0] == "reply" and data[1]["request_id"] == builder_load["request_id"]:
                     if not builder_load["done"]:
-                        builder_load["reply_at"] = time.monotonic()
-                    builder_load.update(open=False, done=True)
+                        builder_load["reply_at"] = data[1].get("observed_at")
+                    builder_load.update(loading=False, done=True)
+                if data[0] == "error" and builder_load["loading"]:
+                    builder_load.update(loading=False, failed=True)
                 if data[0] == "cleanup_started":
-                    builder_load["open"] = False  # a first request that never replied does not stay open
+                    builder_load["loading"] = False
                 if hermes_live and data[0] == "reply":
                     control.completed(data[1]["request_id"])
                 if pilot_live and data[0] == "review_swap":
@@ -822,7 +841,8 @@ def run_attempt(spec: Spec, actions, services: Services, records: Records):
                         break
 
             while time.monotonic() < deadline:
-                if parent_guard:
+                pending_event = parent.poll(0)
+                if parent_guard and not pending_event:
                     refusal = _reviewer_supervisor_refusal(
                         guarded,
                         spec,
@@ -832,8 +852,10 @@ def run_attempt(spec: Spec, actions, services: Services, records: Records):
                         parent_admission,
                         lambda kind, reading: records.event(spec.attempt_id, kind, reading),
                         lambda: records.event(spec.attempt_id, "error", {"type": "InvalidReading"}),
-                        builder_loading=builder_load["open"],
+                        builder_loading=builder_load["loading"],
+                        builder_request_at=builder_load["request_at"],
                         builder_reply_at=builder_load["reply_at"],
+                        builder_request_failed=builder_load["failed"],
                     )
                     outcome, reason, signal_at, signal_known, memory_sampled_at = refusal
                     if reason is not None:
@@ -895,8 +917,10 @@ def run_attempt(spec: Spec, actions, services: Services, records: Records):
                                     admission=parent_admission,
                                     swaps=swap_history,
                                     emit=lambda *_: None,
-                                    builder_loading=builder_load["open"],
+                                    builder_loading=builder_load["loading"],
+                                    builder_request_at=builder_load["request_at"],
                                     builder_reply_at=builder_load["reply_at"],
+                                    builder_request_failed=builder_load["failed"],
                                 )
                             except Stop as stop:
                                 guard_refusal = (stop.outcome, stop.reason, services.clock.now())

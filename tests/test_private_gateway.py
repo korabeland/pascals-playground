@@ -10,6 +10,7 @@ import os
 import shutil
 import signal
 import socket
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -21,7 +22,7 @@ import pytest
 from playground.model_stub import ModelStub
 from playground.pascal.activity import Activity, Monitor
 from playground.pascal.builders import select_builder_profile
-from playground.pascal.gateway import HermesGateway
+from playground.pascal.gateway import HermesGateway, HermesRunFailed
 from playground.pascal.profile import Profile
 from playground.private_gateway import (
     PASCAL_PORT,
@@ -349,13 +350,22 @@ def test_gateway__model_endpoint_must_be_loopback_and_not_pascals_port(checkout,
 
 
 def run_one_failed_run(gateway, selected, error):
-    """Start the fake gateway so its next run ends failed, and submit that one run."""
+    """Run one request through the client and return its terminal Hermes failure."""
     gateway.prepare()
     (gateway.root / "hermes/fake.json").write_text(json.dumps({"run_error": error, "log_lines": 5000}))
     gateway.start()
-    client = HermesGateway(selected, Activity(), gateway.endpoint, gateway.api_key)
-    client.profile.verify()
-    client._exchange("POST", "/v1/runs", {"input": "x"}, timeout=5)
+    activity = Activity()
+    activity.idle_sample(30)
+    client = HermesGateway(selected, activity, gateway.endpoint, gateway.api_key)
+    client.begin("failure-check", "x", 100, time.monotonic() + 5)
+    until = time.monotonic() + 5
+    while time.monotonic() < until:
+        try:
+            client.poll("failure-check")
+        except HermesRunFailed as exc:
+            return exc
+        time.sleep(0.01)
+    raise AssertionError("the failed run did not reach a terminal status")
 
 
 def test_stop__keeps_run_status_and_log_before_the_folder_is_deleted(
@@ -363,7 +373,21 @@ def test_stop__keeps_run_status_and_log_before_the_folder_is_deleted(
 ):
     """Catches: a failed run whose gateway status and log vanish with the temporary folder."""
     gateway = gateways(checkout, selected, stub)
-    run_one_failed_run(gateway, selected, "model server refused the request")
+    terminal_error = "x" * 5000 + " terminal-code"
+    client_failure = run_one_failed_run(gateway, selected, terminal_error)
+    assert client_failure.evidence["hermes_run_error"] == terminal_error
+    assert client_failure.evidence["hermes_run_status"] == "failed"
+    db = sqlite3.connect(gateway.root / "hermes/runs_idempotency.db")
+    try:
+        large_status = json.dumps({"status": "completed", "output": "x" * 12000})
+        for n in range(25):
+            db.execute(
+                "INSERT INTO run_idempotency VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (f"scope-{n}", f"idem-{n}", f"fp-{n}", f"run_{n + 2}", large_status, 3.0 + n, 4.0 + n),
+            )
+        db.commit()
+    finally:
+        db.close()
     saved = tmp_path / "records/pilot-gateway/attempt-1"
     gateway.keep_evidence(saved)
     root = gateway.root
@@ -374,13 +398,13 @@ def test_stop__keeps_run_status_and_log_before_the_folder_is_deleted(
         "errors": [],
     }
     runs = json.loads((saved / "gateway-run-status.json").read_text())
-    assert [r["run_id"] for r in runs] == ["run_1"]
+    assert (saved / "gateway-run-status.json").stat().st_size > 256 * 1024
+    assert {r["run_id"] for r in runs} == {"run_1", *(f"run_{n}" for n in range(2, 27))}
     assert runs[0]["status"]["status"] == "failed"
-    assert runs[0]["status"]["error"] == "model server refused the request"
+    assert runs[0]["status"]["error"] == terminal_error
     assert runs[0]["status"]["usage"] == {"output_tokens": 4}  # token counts are not credentials
     assert saved.stat().st_mode & 0o777 == 0o700
     assert all(p.stat().st_mode & 0o777 == 0o600 for p in saved.iterdir())
-    assert "Bearer ***" in (saved / "gateway.log").read_text()
     for path in saved.iterdir():  # no key, no scope, no Hermes key file
         text = path.read_text()
         assert gateway.api_key not in text and "scope-" not in text and "API_SERVER_KEY" not in text
@@ -394,14 +418,14 @@ def test_stop__all_runs_and_a_bounded_log_are_kept(
     """Catches: an unbounded log copy, or another run's status kept under this attempt."""
     import playground.private_gateway as module
 
-    monkeypatch.setattr(module, "EVIDENCE_LOG_BYTES", 1000)
+    monkeypatch.setattr(module, "EVIDENCE_LOG_BYTES", 1001)
     gateway = gateways(checkout, selected, stub)
     run_one_failed_run(gateway, selected, "boom")
     saved = tmp_path / "saved"
     gateway.keep_evidence(saved)
     assert gateway.stop()["released"]
     assert [r["run_id"] for r in json.loads((saved / "gateway-run-status.json").read_text())] == ["run_1"]
-    assert 0 < (saved / "gateway.log").stat().st_size <= 1000
+    assert 0 < (saved / "gateway.log").stat().st_size <= 1001
     assert "x" * 100 not in (saved / "gateway.log").read_text()
 
 

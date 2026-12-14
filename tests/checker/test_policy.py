@@ -150,6 +150,20 @@ def test_limits__healthy_swap_decrease__passes(rig):
     assert runner_evidence(record)["passed"]
 
 
+def test_checker__warning_measured_during_builder_load_passes(rig):
+    record = rig(actions=(Request("synthetic request"),))
+    request = next(e["data"] for e in record["log"] if e["kind"] == "request")
+    reply = next(e["data"] for e in record["log"] if e["kind"] == "reply")
+    reading = record["resources"]["trace"][-1]
+    request["observed_at"], reply["observed_at"] = 10.0, 12.0
+    reading["pressure"] = "warning"
+    reading["at"] = request["observed_at"] - 0.1
+    reading["pressure_at"] = (request["observed_at"] + reply["observed_at"]) / 2
+    assert runner_evidence(record)["passed"]
+    reading["pressure_at"] = request["observed_at"] - 0.01
+    assert runner_evidence(record)["passed"] is False
+
+
 def test_reviewer__released_request_is_reconciled_without_refunding_request(rig):
     record = rig()
     now = record["time"]["start"]

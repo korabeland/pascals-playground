@@ -20,7 +20,6 @@ from urllib.parse import quote, urlsplit
 
 
 MAX_REPLY_BYTES = 262144
-MAX_DETAIL_CHARS = 2000  # bound on any Hermes or client error text kept in a record
 
 
 @dataclass(frozen=True)
@@ -462,7 +461,7 @@ class HermesGateway:
                 value = json.dumps(value, sort_keys=True, default=str)
             except (TypeError, ValueError):
                 value = repr(value)
-        return value.replace(self.api_key, "***")[:MAX_DETAIL_CHARS]
+        return value.replace(self.api_key, "***")
 
     def _evidence(self, pending):
         """What the record keeps about a failed run, beyond the generic failure text."""

@@ -179,6 +179,7 @@ class Reading:
     own_gib: float = 0
     tool_gib: float = 0
     cause: str = "unknown"  # Only affirmative external evidence avoids a failure.
+    pressure_at: float | None = None
 
 
 @dataclass(frozen=True)

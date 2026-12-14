@@ -32,7 +32,14 @@ runs_db.execute(
     " created_at REAL NOT NULL, updated_at REAL NOT NULL, PRIMARY KEY (scope, idempotency_key))"
 )
 if options.get("log_lines"):
-    print("request header Authorization: Bearer " + key + "x" * options["log_lines"], flush=True)
+    print(
+        "request header Authorization: Bearer "
+        + key
+        + "x" * options["log_lines"]
+        + " "
+        + "é" * options["log_lines"],
+        flush=True,
+    )
 (home / "seen.json").write_text(
     json.dumps(
         {"env": dict(os.environ), "argv": sys.argv, "code_root_has_env": (code_root / ".env").exists()}

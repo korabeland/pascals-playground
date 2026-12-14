@@ -412,8 +412,6 @@ def run_arm(args, env, records):
         private = env.gateway(selected, args)
         gateway = HermesGateway(selected, activity, private.endpoint, private.api_key)
 
-        # Before stop() deletes the gateway's folder, its run status and log are copied here.
-        private.keep_evidence(records.root / "pilot-gateway" / attempt_id)
         spec = arm_spec(
             attempt_id=attempt_id,
             arm=args.arm,
@@ -447,6 +445,7 @@ def run_arm(args, env, records):
             **extra,
         )
     try:
+        private.keep_evidence(records.root / "pilot-gateway" / attempt_id)
         private.start()  # only an admitted arm gets a gateway
         summary["gateway"] = {"memory_mib_at_start": round(private.memory()[1], 1)}
     except Exception as exc:

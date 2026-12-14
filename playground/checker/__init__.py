@@ -10,6 +10,7 @@ import subprocess
 from pathlib import Path
 
 from ..pascal.profile import plain_path
+from ..gates import warning_reading_allowed
 from ..shelf import Shelf
 
 SCRIPT = Path(__file__).with_name("run.mjs")
@@ -38,6 +39,15 @@ def runner_evidence(record):
             failures.append("attempt deadline")
         if trace[0]["free_gib"] < 14 or trace[0]["awake_seconds"] < limits["elapsed_seconds"]:
             failures.append("admission headroom/awake budget")
+        builder_request_id = None
+        builder_request_at = builder_reply_at = None
+        for event in log:
+            kind, data = event["kind"], event["data"]
+            if kind == "request" and data.get("role", "builder") == "builder" and builder_request_id is None:
+                builder_request_id = data["id"]
+                builder_request_at = data.get("observed_at")
+            elif kind == "reply" and data.get("request_id") == builder_request_id and builder_reply_at is None:
+                builder_reply_at = data.get("observed_at")
         for i, reading in enumerate(trace):
             if any(
                 not math.isfinite(reading[k]) or reading[k] < 0
@@ -45,7 +55,18 @@ def runner_evidence(record):
             ):
                 failures.append("invalid memory sample")
             if (
-                reading["pressure"] != "normal"
+                (
+                    reading["pressure"] != "normal"
+                    and not (
+                        reading["pressure"] == "warning"
+                        and warning_reading_allowed(
+                            reading,
+                            builder_request_at,
+                            builder_reply_at,
+                            loading=builder_reply_at is not None,
+                        )
+                    )
+                )
                 or not reading["mains"]
                 or reading["free_gib"] < 4
                 or reading["own_gib"] > 10

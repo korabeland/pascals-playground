@@ -426,13 +426,51 @@ def test_hermes_live__terminal_failed_status__keeps_hermes_error_and_is_not_retr
     assert "status_read_retries" not in evidence
 
 
-def test_hermes_live__expired_deadline_after_a_timeout__is_not_retried(hermes_fake):
-    """Catches: the extra read running past the request deadline."""
-    hermes_fake.slow_status_reads = 1
-    client = start(hermes_fake, deadline_seconds=0.2)
+def test_hermes_live__completed_retry_after_deadline__is_rejected(hermes_fake, monkeypatch):
+    """Catches: a completed retry result being published after the request deadline."""
+    activity = Activity()
+    activity.idle_sample(30)
+    client = gateway(hermes_fake, activity)
+    from playground.pascal import gateway as gateway_module
+
+    clock_value = [time.monotonic()]
+
+    class FakeTime:
+        @staticmethod
+        def monotonic():
+            return clock_value[0]
+
+    monkeypatch.setattr(gateway_module, "time", FakeTime)
+    deadline = clock_value[0] + 0.35
+    payload = client.request_payload("Build", 100, "night-task:1")
+    original_exchange = client._exchange
+    reads, retry_timeouts = 0, []
+
+    def delayed_exchange(method, path, body=None, *, timeout=2.0, idempotency_key=None):
+        nonlocal reads
+        if method == "GET":
+            reads += 1
+            if reads == 1:
+                time.sleep(0.26)
+                clock_value[0] += 0.26
+                raise TimeoutError("simulated first status timeout")
+            retry_timeouts.append(timeout)
+            time.sleep(0.4)
+            clock_value[0] += 0.4
+            return {
+                "status": "completed",
+                "runtime": {"provider": payload["provider"], "model": payload["model"]},
+                "output": "late reply",
+                "usage": {"output_tokens": 1},
+            }
+        return original_exchange(method, path, body, timeout=timeout, idempotency_key=idempotency_key)
+
+    client._exchange = delayed_exchange
+    client.begin("night-task:1", "Build", 100, deadline)
     with pytest.raises(HermesRunFailed) as failed:
         poll_until_done(client, "night-task:1")
-    assert hermes_fake.status_reads == 1
+    assert reads == 2
+    assert 0 < retry_timeouts[0] < 0.25
     assert failed.value.evidence["cause_type"] == "TimeoutError"
     assert "status_read_retries" not in failed.value.evidence
 

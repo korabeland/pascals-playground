@@ -43,9 +43,6 @@ STOP_GRACE = 5
 MAX_SOCKET_PATH = 100  # AF_UNIX paths are limited to 104 bytes on macOS.
 RUN_STATUS_DB = "runs_idempotency.db"  # Hermes's durable run-status store, in its home
 EVIDENCE_LOG_BYTES = 262144  # newest part of the gateway log that is kept
-EVIDENCE_STATUS_BYTES = 262144
-EVIDENCE_TEXT_CHARS = 4096
-EVIDENCE_RUNS = 20
 SECRET_NAME = re.compile(r"api[_-]?key|secret|password|authorization|credential|(^|_)token$", re.I)
 
 
@@ -394,12 +391,12 @@ class PrivateGateway:
                     str(k): "[redacted]" if SECRET_NAME.search(str(k)) else clean(v) for k, v in value.items()
                 }
             if isinstance(value, list):
-                return [clean(v) for v in value[:100]]
+                return [clean(v) for v in value]
             if isinstance(value, str):
-                return self._redact(value)[:EVIDENCE_TEXT_CHARS]
+                return self._redact(value)
             return value
 
-        return clean(rows[-EVIDENCE_RUNS:])
+        return clean(rows)
 
     def _write_evidence(self, folder, name, data):
         fd = os.open(folder / name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
@@ -420,8 +417,6 @@ class PrivateGateway:
             try:
                 runs = self._runs_export()
                 data = json.dumps(runs, indent=2, sort_keys=True, default=str).encode() + b"\n"
-                if len(data) > EVIDENCE_STATUS_BYTES:
-                    raise ValueError(f"run status export is {len(data)} bytes")
                 self._write_evidence(folder, "gateway-run-status.json", data)
                 saved.append("gateway-run-status.json")
             except Exception as exc:
@@ -429,7 +424,11 @@ class PrivateGateway:
             try:
                 with open(self.root / "gateway.log", "rb") as log:
                     text = log.read().decode(errors="replace")
-                redacted = self._redact(text).encode()[-EVIDENCE_LOG_BYTES:]
+                encoded = self._redact(text).encode()
+                start = max(0, len(encoded) - EVIDENCE_LOG_BYTES)
+                while start < len(encoded) and encoded[start] & 0xC0 == 0x80:
+                    start += 1
+                redacted = encoded[start:]
                 self._write_evidence(folder, "gateway.log", redacted)
                 saved.append("gateway.log")
             except Exception as exc:

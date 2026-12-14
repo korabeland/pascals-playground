@@ -230,9 +230,11 @@ class FakePrivateGateway:
     """The arm's private gateway, with the lab's fake Hermes playing the Runs API it would serve."""
 
     def __init__(self, lab, *, fail_start=False, released=True):
+        self.lab = lab
         self.endpoint, self.api_key, self.code_sha256 = lab.hermes, "fake-key", "c" * 64
         self.fail_start, self.released, self.events = fail_start, released, []
         self.kept = self.evidence = None
+        self.started = False
 
     def prepare(self):
         self.events.append("prepare")
@@ -242,6 +244,7 @@ class FakePrivateGateway:
         self.events.append("start")
         if self.fail_start:
             raise PrivateGatewayError("gateway exited during startup")
+        self.started = True
 
     def memory(self):
         return 3, 250.0
@@ -251,11 +254,17 @@ class FakePrivateGateway:
 
     def stop(self):
         self.events.append("stop")
-        if self.kept and self.released:  # what the real gateway does once release is proven
+        if self.kept and self.started and self.released:
             folder = self.kept
             folder.mkdir(parents=True)
             (folder / "gateway.log").write_text("gateway log")
-            self.evidence = {"folder": str(folder), "saved": ["gateway.log"], "errors": []}
+            runs = [dict(run) for run in self.lab.runs.values()]
+            (folder / "gateway-run-status.json").write_text(json.dumps(runs))
+            self.evidence = {
+                "folder": str(folder),
+                "saved": ["gateway-run-status.json", "gateway.log"],
+                "errors": [],
+            }
         return {
             "released": self.released,
             "reason": "stop_requested",
@@ -299,8 +308,10 @@ class Host:
         self.delay = delay
 
     def memory(self):
+        at = time.monotonic()
         pressure = PRESSURE_NAMES[PRESSURE.value]
-        return Reading(time.monotonic(), 20, own_gib=1, awake_seconds=20_000, pressure=pressure)
+        pressure_at = time.monotonic()
+        return Reading(at, 20, own_gib=1, awake_seconds=20_000, pressure=pressure, pressure_at=pressure_at)
 
     def priority(self):
         # A live tenant reading runs Nightshift's readers and can take longer
@@ -591,6 +602,7 @@ def test_pilot_arm__not_admitted__gateway_never_started_and_still_cleaned(lab, i
     code, summary, _ = run_arm(lab, inputs, "full", capsys, jobs=(job,))
     assert code == 1 and summary["reason"] == "not_admitted"
     assert lab.private.events == ["prepare", "stop"]
+    assert lab.private.kept is None
 
 
 def test_pilot_arm__gateway_will_not_start__recorded_and_no_run_made(lab, inputs, capsys):
@@ -1171,8 +1183,13 @@ def test_pilot_arm__terminal_failed_run__error_text_and_gateway_evidence_are_rec
     assert error["cause_type"] == "HermesRunError" and error["cause_message"] == "Hermes run did not complete"
     evidence = summary["gateway"]["evidence"]
     folder = inputs.records / "pilot-gateway" / summary["attempt_id"]
-    assert evidence == {"folder": str(folder), "saved": ["gateway.log"], "errors": []}
-    assert json.loads((folder / "gateway.log").read_text()) == ["run_1"]  # the runs this arm created
+    assert evidence == {
+        "folder": str(folder),
+        "saved": ["gateway-run-status.json", "gateway.log"],
+        "errors": [],
+    }
+    assert (folder / "gateway.log").read_text() == "gateway log"
+    assert json.loads((folder / "gateway-run-status.json").read_text())[0]["status"] == "failed"
     assert "admission" not in json.dumps(summary["gateway"])  # the stop-reason path is not touched
 
 

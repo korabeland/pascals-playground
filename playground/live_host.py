@@ -110,6 +110,7 @@ class MacHost:
             free = _reclaimable_gib(_run(self.run, ["/usr/bin/vm_stat"]))
             swap = _swap_used_gib(_run(self.run, ["/usr/sbin/sysctl", "-n", "vm.swapusage"]))
             level = int(_run(self.run, ["/usr/sbin/sysctl", "-n", "kern.memorystatus_vm_pressure_level"]))
+            pressure_at = self.clock.monotonic()
             mains = "AC Power" in _run(self.run, ["/usr/bin/pmset", "-g", "batt"]).splitlines()[0]
             held = re.search(
                 r"PreventSystemSleep\s+1", _run(self.run, ["/usr/bin/pmset", "-g", "assertions"])
@@ -124,7 +125,16 @@ class MacHost:
             dawn += timedelta(days=1)
         awake = (dawn.astimezone(timezone.utc) - now.astimezone(timezone.utc)).total_seconds() if held else 0
         return Reading(
-            at, free, swap, PRESSURE_LEVELS.get(level, "unknown"), mains, awake, rss, tool, cause="unknown"
+            at,
+            free,
+            swap,
+            PRESSURE_LEVELS.get(level, "unknown"),
+            mains,
+            awake,
+            rss,
+            tool,
+            cause="unknown",
+            pressure_at=pressure_at,
         )
 
     def priority(self):

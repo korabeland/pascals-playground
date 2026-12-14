@@ -63,6 +63,7 @@ class Guard:
         self.reviewer = reviewer
         self.emit, self.lease = emit, lease
         self.started = clock.monotonic()
+        self.allow_warning_pressure = False
         self.swaps = []
         self.last_sample = None
 
@@ -130,6 +131,7 @@ class Guard:
         mono,
         *,
         admission=False,
+        allow_warning=False,
         swaps,
         emit,
     ):
@@ -148,7 +150,7 @@ class Guard:
         if data["tool_gib"] > spec.limits.tool_gib:
             raise Stop("tool_memory_limit")
         pressure = data.get("pressure")
-        if pressure not in ("normal", "warning"):
+        if pressure != "normal" and not (allow_warning and not admission and pressure == "warning"):
             raise Stop("memory_pressure", outcome)
         if not data.get("mains"):
             raise Stop("mains_lost", "setup_failure" if admission else "operational_abort")
@@ -235,6 +237,7 @@ class Guard:
                 m,
                 mono,
                 admission=admission,
+                allow_warning=self.allow_warning_pressure,
                 swaps=self.swaps,
                 emit=self.emit,
             )

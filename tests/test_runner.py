@@ -998,18 +998,20 @@ def test_cancel__missing_source_timestamp__cannot_certify_captain_target(rig):
 
 
 @pytest.mark.parametrize(
-    "pressure,admission,passes",
+    "pressure,admission,allow_warning,passes",
     [
-        ("warning", False, True),
-        ("warning", True, True),
-        ("critical", False, False),
-        ("surprise", False, False),
-        (None, False, False),
-        ("normal", False, True),
+        ("warning", False, False, False),
+        ("warning", False, True, True),
+        ("warning", True, False, False),
+        ("warning", True, True, False),
+        ("critical", False, True, False),
+        ("surprise", False, True, False),
+        (None, False, True, False),
+        ("normal", False, False, True),
     ],
 )
-def test_pressure__warning_is_accepted_but_critical_is_not(pressure, admission, passes):
-    """Catches: warning pressure stopping work or critical pressure being accepted."""
+def test_pressure__warning_is_pilot_only_and_critical_is_rejected(pressure, admission, allow_warning, passes):
+    """Catches: non-pilot warning continuation or critical pressure acceptance."""
     from playground.gates import Guard, Stop
     from types import SimpleNamespace
 
@@ -1032,6 +1034,7 @@ def test_pressure__warning_is_accepted_but_critical_is_not(pressure, admission, 
         reading,
         10.0,
         admission=admission,
+        allow_warning=allow_warning,
         swaps=[],
         emit=lambda *_: None,
     )
@@ -1040,4 +1043,3 @@ def test_pressure__warning_is_accepted_but_critical_is_not(pressure, admission, 
     else:
         with pytest.raises(Stop, match="memory_pressure"):
             call()
-

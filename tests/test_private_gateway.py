@@ -412,9 +412,7 @@ def test_stop__keeps_run_status_and_log_before_the_folder_is_deleted(
     assert "Bearer ***" in (saved / "gateway.log").read_text()
 
 
-def test_stop__all_runs_and_a_bounded_log_are_kept(
-    checkout, selected, stub, gateways, tmp_path, monkeypatch
-):
+def test_stop__all_runs_and_a_bounded_log_are_kept(checkout, selected, stub, gateways, tmp_path, monkeypatch):
     """Catches: an unbounded log copy, or another run's status kept under this attempt."""
     import playground.private_gateway as module
 

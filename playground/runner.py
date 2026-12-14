@@ -263,6 +263,7 @@ class Attempt:
         outcome, reason = "failed", "worker_crash"
         try:
             transport_policy = policy(services, spec)
+            self.guard.allow_warning_pressure = transport_policy["mode"] == "pilot-night-live"
             if hasattr(services.checker, "bind_emit"):
                 services.checker.bind_emit(self.emit)
             if hasattr(services.checker, "bind_guard"):
@@ -612,6 +613,8 @@ def _reviewer_supervisor_refusal(
     admission,
     emit_memory,
     emit_invalid_memory,
+    *,
+    allow_warning=False,
 ):
     """Keep safety checks live while the owned worker waits in blocking HTTP."""
     mono = services.clock.monotonic()
@@ -674,6 +677,7 @@ def _reviewer_supervisor_refusal(
                 reading,
                 mono,
                 admission=admission,
+                allow_warning=allow_warning,
                 swaps=swap_history,
                 emit=emit_memory,
             )
@@ -807,6 +811,7 @@ def run_attempt(spec: Spec, actions, services: Services, records: Records):
                         parent_admission,
                         lambda kind, reading: records.event(spec.attempt_id, kind, reading),
                         lambda: records.event(spec.attempt_id, "error", {"type": "InvalidReading"}),
+                        allow_warning=pilot_live,
                     )
                     outcome, reason, signal_at, signal_known, memory_sampled_at = refusal
                     if reason is not None:
@@ -866,6 +871,7 @@ def run_attempt(spec: Spec, actions, services: Services, records: Records):
                                     data[1],
                                     time.monotonic(),
                                     admission=parent_admission,
+                                    allow_warning=pilot_live,
                                     swaps=swap_history,
                                     emit=lambda *_: None,
                                 )

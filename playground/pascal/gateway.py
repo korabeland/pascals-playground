@@ -453,7 +453,7 @@ class HermesGateway:
         return self._exchange("GET", path, timeout=min(0.25, remaining))
 
     def _detail_text(self, value):
-        """Bounded text for a record, with this client's key removed."""
+        """Text for a record, with this client's key removed."""
         if value is None:
             return None
         if not isinstance(value, str):

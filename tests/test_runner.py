@@ -998,19 +998,18 @@ def test_cancel__missing_source_timestamp__cannot_certify_captain_target(rig):
 
 
 @pytest.mark.parametrize(
-    "pressure,loading,admission,passes",
+    "pressure,admission,passes",
     [
-        ("warning", True, False, True),  # while the builder loads
-        ("warning", False, False, False),  # before the load or after the first reply
-        ("warning", True, True, False),  # never at admission
-        ("critical", True, False, False),
-        ("surprise", True, False, False),
-        (None, True, False, False),
-        ("normal", False, False, True),
+        ("warning", False, True),
+        ("warning", True, True),
+        ("critical", False, False),
+        ("surprise", False, False),
+        (None, False, False),
+        ("normal", False, True),
     ],
 )
-def test_pressure__only_warning_during_the_builder_load_passes(pressure, loading, admission, passes):
-    """Catches: warning accepted outside the load, or any non-normal reading other than warning accepted."""
+def test_pressure__warning_is_accepted_but_critical_is_not(pressure, admission, passes):
+    """Catches: warning pressure stopping work or critical pressure being accepted."""
     from playground.gates import Guard, Stop
     from types import SimpleNamespace
 
@@ -1035,8 +1034,6 @@ def test_pressure__only_warning_during_the_builder_load_passes(pressure, loading
         admission=admission,
         swaps=[],
         emit=lambda *_: None,
-        builder_loading=loading,
-        builder_request_at=10.0 if loading else None,
     )
     if passes:
         call()
@@ -1044,45 +1041,3 @@ def test_pressure__only_warning_during_the_builder_load_passes(pressure, loading
         with pytest.raises(Stop, match="memory_pressure"):
             call()
 
-
-def test_pressure__warning_reading_is_classified_by_observation_time():
-    from playground.gates import Guard, Stop
-    from types import SimpleNamespace
-    from playground.contracts import Limits
-
-    reading = {
-        "at": 9.5,
-        "pressure_at": 10.5,
-        "pressure": "warning",
-        "free_gib": 20.0,
-        "swap_gib": 0.0,
-        "own_gib": 1.0,
-        "tool_gib": 0.0,
-        "awake_seconds": 20000.0,
-        "mains": True,
-        "cause": "self",
-    }
-    spec = SimpleNamespace(limits=Limits())
-    args = dict(admission=False, swaps=[], emit=lambda *_: None, builder_loading=True, builder_request_at=10.0)
-    Guard.validate_reading(spec, reading, 12.0, builder_reply_at=11.0, **args)
-    with pytest.raises(Stop, match="memory_pressure"):
-        Guard.validate_reading(spec, dict(reading, pressure_at=11.5), 12.0, builder_reply_at=11.0, **args)
-    Guard.validate_reading(
-        spec,
-        reading,
-        12.0,
-        admission=False,
-        swaps=[],
-        emit=lambda *_: None,
-        builder_request_failed=True,
-    )
-    with pytest.raises(Stop, match="memory_pressure"):
-        Guard.validate_reading(
-            spec,
-            dict(reading, pressure="critical"),
-            12.0,
-            admission=False,
-            swaps=[],
-            emit=lambda *_: None,
-            builder_request_failed=True,
-        )

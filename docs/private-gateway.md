@@ -83,7 +83,7 @@ change. The attempt's `error` event now also carries, as extra evidence only:
 | Field | Meaning |
 | --- | --- |
 | `cause_type`, `cause_message` | the client's underlying exception, for example `TimeoutError` / `timed out` |
-| `hermes_run_status`, `hermes_run_error` | for a terminal Hermes failure, the status and the error text Hermes returned (bounded to 2000 characters, this client's key removed) |
+| `hermes_run_status`, `hermes_run_error` | for a terminal Hermes failure, the status and error text Hermes returned, with this client's key removed |
 | `hermes_run_id` | the run the failure belongs to |
 
 Before `stop` deletes the private folder, and only after it has proven the port

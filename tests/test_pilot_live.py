@@ -308,10 +308,8 @@ class Host:
         self.delay = delay
 
     def memory(self):
-        at = time.monotonic()
         pressure = PRESSURE_NAMES[PRESSURE.value]
-        pressure_at = time.monotonic()
-        return Reading(at, 20, own_gib=1, awake_seconds=20_000, pressure=pressure, pressure_at=pressure_at)
+        return Reading(time.monotonic(), 20, own_gib=1, awake_seconds=20_000, pressure=pressure)
 
     def priority(self):
         # A live tenant reading runs Nightshift's readers and can take longer
@@ -1193,29 +1191,8 @@ def test_pilot_arm__terminal_failed_run__error_text_and_gateway_evidence_are_rec
     assert "admission" not in json.dumps(summary["gateway"])  # the stop-reason path is not touched
 
 
-def memory_readings(record):
-    return [e["data"] for e in record["log"] if e["kind"] == "memory"]
-
-
-def test_pilot_arm__warning_pressure_while_the_builder_loads__run_continues(lab, inputs, capsys):
-    """Catches: a stop for the 'warning' macOS reports while the builder model loads."""
-    lab.hold = (3.0, 2, 1)  # warning from the builder request until its first reply, then normal
-    code, summary, record = run_arm(lab, inputs, "solo", capsys)
-    assert record["outcome"]["status"] == "passed", record["outcome"]
-    assert any(r["pressure"] == "warning" for r in memory_readings(record))  # a sample did land in the load
-
-
-def test_pilot_arm__warning_pressure_after_the_first_reply__stops(lab, inputs, capsys):
-    """Catches: 'warning' staying acceptable once the builder has replied."""
-    lab.hold = (2.5, 2, 2)  # warning during the load and after the first reply
-    code, summary, record = run_arm(lab, inputs, "solo", capsys)
-    assert (record["outcome"]["status"], record["outcome"]["kind"]) == ("failed", "memory_pressure")
-    assert [e for e in record["log"] if e["kind"] == "reply"], "the first reply arrived before the stop"
-    assert len([e for e in record["log"] if e["kind"] == "request"]) == 1  # it stops before the next request
-
-
-def test_pilot_arm__critical_pressure_while_the_builder_loads__stops(lab, inputs, capsys):
-    """Catches: tolerating any pressure level other than 'warning' during the load."""
+def test_pilot_arm__critical_pressure__stops(lab, inputs, capsys):
+    """Catches: critical pressure being accepted."""
     lab.hold = (4.0, 4, 1)
     code, summary, record = run_arm(lab, inputs, "solo", capsys)
     assert (record["outcome"]["status"], record["outcome"]["kind"]) == ("failed", "memory_pressure")

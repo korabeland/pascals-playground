@@ -1036,3 +1036,26 @@ def test_pressure__only_warning_during_the_builder_load_passes(pressure, loading
     else:
         with pytest.raises(Stop, match="memory_pressure"):
             call()
+
+
+def test_pressure__warning_reading_is_classified_by_observation_time():
+    from playground.gates import Guard, Stop
+    from types import SimpleNamespace
+    from playground.contracts import Limits
+
+    reading = {
+        "at": 10.0,
+        "pressure": "warning",
+        "free_gib": 20.0,
+        "swap_gib": 0.0,
+        "own_gib": 1.0,
+        "tool_gib": 0.0,
+        "awake_seconds": 20000.0,
+        "mains": True,
+        "cause": "self",
+    }
+    spec = SimpleNamespace(limits=Limits())
+    args = dict(admission=False, swaps=[], emit=lambda *_: None, builder_loading=True)
+    Guard.validate_reading(spec, reading, 12.0, builder_reply_at=11.0, **args)
+    with pytest.raises(Stop, match="memory_pressure"):
+        Guard.validate_reading(spec, reading, 12.0, builder_reply_at=9.0, **args)

@@ -13,7 +13,7 @@ from types import SimpleNamespace
 from .contracts import Checker, Clock, Gateway, Host, Request, Reviewer, Spec, Tool, Tools
 from .gates import CLEANUP_SECONDS, EASTERN, Guard, Lease, SAMPLE_SECONDS, Stop
 from .records import Records
-from .pascal.gateway import HermesGateway
+from .pascal.gateway import HermesGateway, HermesRunFailed
 from .transport import HermesControl, OwnedControl, policy
 
 
@@ -346,7 +346,11 @@ class Attempt:
             # `evidence` (a Hermes run failure's underlying exception and error text) is extra detail only.
             self.emit(
                 "error",
-                {"type": type(exc).__name__, "message": str(exc), **(getattr(exc, "evidence", None) or {})},
+                {
+                    "type": type(exc).__name__,
+                    "message": str(exc),
+                    **(exc.evidence if isinstance(exc, HermesRunFailed) else {}),
+                },
             )
             outcome, reason = "failed", "worker_error"
         finally:
@@ -618,6 +622,7 @@ def _reviewer_supervisor_refusal(
     emit_memory,
     emit_invalid_memory,
     builder_loading=False,
+    builder_reply_at=None,
 ):
     """Keep safety checks live while the owned worker waits in blocking HTTP."""
     mono = services.clock.monotonic()
@@ -683,6 +688,7 @@ def _reviewer_supervisor_refusal(
                 swaps=swap_history,
                 emit=emit_memory,
                 builder_loading=builder_loading,
+                builder_reply_at=builder_reply_at,
             )
         except Stop as stop:
             if stop.reason == "invalid_reading":
@@ -747,7 +753,7 @@ def run_attempt(spec: Spec, actions, services: Services, records: Records):
         swap_history = []
         parent_admission = True
         # The Hermes builder's first request up to its first reply, as the worker's events show it.
-        builder_load = {"open": False, "done": False, "ids": set()}
+        builder_load = {"open": False, "done": False, "request_id": None, "reply_at": None}
         try:
             if staged:
                 # Construct before fork, start the monitor only after fork.
@@ -782,10 +788,12 @@ def run_attempt(spec: Spec, actions, services: Services, records: Records):
                 if hermes_runs and data[0] == "gateway_run":
                     control.register_run(data[1]["request_id"], data[1]["run_id"])
                 if hermes_runs and data[0] == "request" and data[1].get("role", "builder") == "builder":
-                    if not builder_load["done"]:
+                    if not builder_load["done"] and builder_load["request_id"] is None:
                         builder_load["open"] = True
-                    builder_load["ids"].add(data[1]["id"])
-                if hermes_runs and data[0] == "reply" and data[1]["request_id"] in builder_load["ids"]:
+                        builder_load["request_id"] = data[1]["id"]
+                if hermes_runs and data[0] == "reply" and data[1]["request_id"] == builder_load["request_id"]:
+                    if not builder_load["done"]:
+                        builder_load["reply_at"] = time.monotonic()
                     builder_load.update(open=False, done=True)
                 if data[0] == "cleanup_started":
                     builder_load["open"] = False  # a first request that never replied does not stay open
@@ -825,6 +833,7 @@ def run_attempt(spec: Spec, actions, services: Services, records: Records):
                         lambda kind, reading: records.event(spec.attempt_id, kind, reading),
                         lambda: records.event(spec.attempt_id, "error", {"type": "InvalidReading"}),
                         builder_loading=builder_load["open"],
+                        builder_reply_at=builder_load["reply_at"],
                     )
                     outcome, reason, signal_at, signal_known, memory_sampled_at = refusal
                     if reason is not None:
@@ -887,6 +896,7 @@ def run_attempt(spec: Spec, actions, services: Services, records: Records):
                                     swaps=swap_history,
                                     emit=lambda *_: None,
                                     builder_loading=builder_load["open"],
+                                    builder_reply_at=builder_load["reply_at"],
                                 )
                             except Stop as stop:
                                 guard_refusal = (stop.outcome, stop.reason, services.clock.now())

@@ -246,15 +246,15 @@ class FakePrivateGateway:
     def memory(self):
         return 3, 250.0
 
-    def keep_evidence(self, folder, run_ids):
-        self.kept = (folder, run_ids)
+    def keep_evidence(self, folder):
+        self.kept = folder
 
     def stop(self):
         self.events.append("stop")
         if self.kept and self.released:  # what the real gateway does once release is proven
-            folder, run_ids = self.kept
+            folder = self.kept
             folder.mkdir(parents=True)
-            (folder / "gateway.log").write_text(json.dumps(run_ids()))
+            (folder / "gateway.log").write_text("gateway log")
             self.evidence = {"folder": str(folder), "saved": ["gateway.log"], "errors": []}
         return {
             "released": self.released,
@@ -1155,7 +1155,7 @@ def test_pilot_arm__two_status_timeouts__failure_keeps_the_client_exception(lab,
     assert error["message"] == "Hermes run failed"
     assert error["type"] == "HermesRunFailed"
     assert error["cause_type"] == "TimeoutError" and error["cause_message"] == "timed out"
-    assert error["hermes_run_id"] == "run_1" and error["status_read_retries"] == 1
+    assert error["hermes_run_id"] == "run_1" and "status_read_retries" not in error
     assert "hermes_run_error" not in error
 
 

@@ -44,7 +44,6 @@ class Pending:
     thread: object = None
     control: object = None
     run_id: str | None = None
-    status_retries: int = 0  # timed-out run-status reads that were read once more
 
 
 class Gateway:
@@ -401,6 +400,8 @@ class HermesGateway:
                     self.run_id_callback(request_id, run_id)
                 while time.monotonic() < deadline and not pending.cancel_requested.is_set():
                     status = self._read_status(run_id, pending, deadline)
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError("Hermes run deadline expired")
                     state = status.get("status")
                     if state in self.TERMINAL:
                         if state != "completed":
@@ -447,10 +448,10 @@ class HermesGateway:
         try:
             return self._exchange("GET", path, timeout=0.25)
         except TimeoutError:
-            if time.monotonic() >= deadline or pending.cancel_requested.is_set():
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or pending.cancel_requested.is_set():
                 raise
-            pending.status_retries += 1
-        return self._exchange("GET", path, timeout=0.25)
+        return self._exchange("GET", path, timeout=min(0.25, remaining))
 
     def _detail_text(self, value):
         """Bounded text for a record, with this client's key removed."""
@@ -472,8 +473,6 @@ class HermesGateway:
         }
         if pending.run_id:
             evidence["hermes_run_id"] = pending.run_id
-        if pending.status_retries:
-            evidence["status_read_retries"] = pending.status_retries
         if isinstance(error, HermesRunError):
             evidence["hermes_run_status"] = error.status
             evidence["hermes_run_error"] = error.run_error

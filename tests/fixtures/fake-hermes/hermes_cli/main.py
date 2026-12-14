@@ -31,9 +31,8 @@ runs_db.execute(
     " fingerprint TEXT NOT NULL, run_id TEXT NOT NULL, status_json TEXT NOT NULL,"
     " created_at REAL NOT NULL, updated_at REAL NOT NULL, PRIMARY KEY (scope, idempotency_key))"
 )
-if options.get("log_lines"):  # gateway log noise: a bearer header the log must not keep, then a long tail
-    print("request header Authorization: Bearer " + key, flush=True)
-    print("x" * options["log_lines"], flush=True)
+if options.get("log_lines"):
+    print("request header Authorization: Bearer " + key + "x" * options["log_lines"], flush=True)
 (home / "seen.json").write_text(
     json.dumps(
         {"env": dict(os.environ), "argv": sys.argv, "code_root_has_env": (code_root / ".env").exists()}
@@ -87,8 +86,18 @@ class Handler(BaseHTTPRequestHandler):
         if method == "POST" and path == "/v1/runs/run_1/stop":
             return self.send({"status": "stopping"})
         if method == "GET" and path == "/v1/runs/run_1":
-            done = {"status": "completed", "output": "fake reply", "usage": {"output_tokens": 4}}
-            return self.send({**done, "runtime": {"provider": "custom", "model": model}})
+            row = runs_db.execute(
+                "SELECT status_json FROM run_idempotency WHERE run_id = 'run_1' ORDER BY created_at DESC LIMIT 1"
+            ).fetchone()
+            current = json.loads(row[0]) if row else {"status": "missing"}
+            if current["status"] == "started":
+                current.update(status="completed", output="fake reply", usage={"output_tokens": 4})
+                runs_db.execute(
+                    "UPDATE run_idempotency SET status_json = ? WHERE run_id = 'run_1'",
+                    (json.dumps(current),),
+                )
+                runs_db.commit()
+            return self.send({**current, "runtime": {"provider": "custom", "model": model}})
         return self.send({"error": "not found"}, 404)
 
     def do_GET(self):

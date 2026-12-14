@@ -63,6 +63,9 @@ gone within a fraction of a second, reaps the gateway and removes the folder.
 The tests kill a real arm in each of those ways and then check that the port is
 closed, the gateway and guard processes are gone and the folder is deleted.
 
+An arm killed from outside, including by Nightshift or a hard lease, is cleaned
+up by the guard without exporting gateway evidence.
+
 ## A failed run keeps its evidence
 
 The client reads a run's status with a 250 ms socket timeout. Hermes sets an
@@ -81,7 +84,6 @@ change. The attempt's `error` event now also carries, as extra evidence only:
 | `cause_type`, `cause_message` | the client's underlying exception, for example `TimeoutError` / `timed out` |
 | `hermes_run_status`, `hermes_run_error` | for a terminal Hermes failure, the status and the error text Hermes returned (bounded to 2000 characters, this client's key removed) |
 | `hermes_run_id` | the run the failure belongs to |
-| `status_read_retries` | present, as 1, when the extra read was made |
 
 Before `stop` deletes the private folder, and only after it has proven the port
 closed and no process left, it copies two files into
@@ -99,7 +101,9 @@ Nothing else is copied: not the profile's `.env`, not any config. A copy that
 fails is noted under `gateway.evidence.errors` in the arm's summary
 (`gateway.evidence.saved` lists what was kept) and never delays or skips the
 folder removal. A gateway whose release is not proven keeps its folder as
-before, with nothing copied. These fields are separate from the Nightshift
+before, with nothing copied. A missing status database is recorded as an export
+error, while an existing database with no rows is exported as an empty list.
+These fields are separate from the Nightshift
 admission stop reason, which this change does not touch.
 
 ## The daytime first-call check

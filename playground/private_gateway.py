@@ -222,7 +222,7 @@ class PrivateGateway:
         self.root = self.guard = self.pid = None
         self.code_sha256 = None
         self.last_event = {}
-        self.evidence_folder = self.evidence_runs = None
+        self.evidence_folder = None
         self.evidence = None  # what the last stop() saved, or why it saved nothing
 
     def prepare(self):
@@ -355,43 +355,38 @@ class PrivateGateway:
             return ""
         return text.replace(self.api_key, "***")
 
-    def keep_evidence(self, folder, run_ids=lambda: ()):
-        """Before stop() deletes the private folder, copy the run status and log into `folder`.
-
-        `run_ids` is called then and names the runs this arm owns; with none
-        named, every run the arm's own gateway recorded is kept.
-        """
-        self.evidence_folder, self.evidence_runs = Path(folder), run_ids
+    def keep_evidence(self, folder):
+        """Before stop() deletes the private folder, copy the run status and log into `folder`."""
+        self.evidence_folder = Path(folder)
 
     def _redact(self, text):
         text = text.replace(self.api_key, "***")
         text = re.sub(r"(?i)(bearer\s+)[^\s\"']+", r"\1***", text)
         return re.sub(r"(?i)(API_SERVER_KEY\s*[=:]\s*)[^\s\"']+", r"\1***", text)
 
-    def _runs_export(self, run_ids):
+    def _runs_export(self):
         """This arm's run-status rows as plain data. Reads no credential and no request body."""
-        homes = [self.root / "hermes", *sorted((self.root / "hermes/profiles").glob("*"))]
+        path = self.root / "hermes" / RUN_STATUS_DB
+        if not path.is_file():
+            raise FileNotFoundError("Hermes run-status database is missing")
         rows = []
-        for home in homes:
-            path = home / RUN_STATUS_DB
-            if not path.is_file():
-                continue
-            db = sqlite3.connect(path, timeout=2)
-            try:
-                for run_id, status_json, created, updated in db.execute(
-                    "SELECT run_id, status_json, created_at, updated_at FROM run_idempotency ORDER BY created_at"
-                ):
-                    if run_ids and run_id not in run_ids:
-                        continue
-                    try:
-                        status = json.loads(status_json)
-                    except ValueError:
-                        status = {"unreadable_status_json": status_json[:EVIDENCE_TEXT_CHARS]}
-                    rows.append(
-                        {"run_id": run_id, "created_at": created, "updated_at": updated, "status": status}
-                    )
-            finally:
-                db.close()
+        db = sqlite3.connect(path, timeout=2)
+        try:
+            for run_id, status_json, created, updated in db.execute(
+                "SELECT run_id, status_json, created_at, updated_at FROM run_idempotency ORDER BY created_at"
+            ):
+                try:
+                    status = json.loads(status_json)
+                    status_error = None
+                except ValueError:
+                    status = None
+                    status_error = "unreadable status JSON"
+                row = {"run_id": run_id, "created_at": created, "updated_at": updated, "status": status}
+                if status_error:
+                    row["status_error"] = status_error
+                rows.append(row)
+        finally:
+            db.close()
 
         def clean(value):
             if isinstance(value, dict):
@@ -423,7 +418,7 @@ class PrivateGateway:
             folder.mkdir(parents=True, exist_ok=True, mode=0o700)
             os.chmod(folder, 0o700)
             try:
-                runs = self._runs_export(set(self.evidence_runs() or ()))
+                runs = self._runs_export()
                 data = json.dumps(runs, indent=2, sort_keys=True, default=str).encode() + b"\n"
                 if len(data) > EVIDENCE_STATUS_BYTES:
                     raise ValueError(f"run status export is {len(data)} bytes")
@@ -433,10 +428,9 @@ class PrivateGateway:
                 errors.append(f"run status: {type(exc).__name__}: {exc}")
             try:
                 with open(self.root / "gateway.log", "rb") as log:
-                    size = log.seek(0, os.SEEK_END)
-                    log.seek(max(0, size - EVIDENCE_LOG_BYTES))
-                    text = log.read(EVIDENCE_LOG_BYTES).decode(errors="replace")
-                self._write_evidence(folder, "gateway.log", self._redact(text).encode())
+                    text = log.read().decode(errors="replace")
+                redacted = self._redact(text).encode()[-EVIDENCE_LOG_BYTES:]
+                self._write_evidence(folder, "gateway.log", redacted)
                 saved.append("gateway.log")
             except Exception as exc:
                 errors.append(f"log: {type(exc).__name__}: {exc}")

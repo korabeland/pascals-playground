@@ -365,7 +365,7 @@ def test_stop__keeps_run_status_and_log_before_the_folder_is_deleted(
     gateway = gateways(checkout, selected, stub)
     run_one_failed_run(gateway, selected, "model server refused the request")
     saved = tmp_path / "records/pilot-gateway/attempt-1"
-    gateway.keep_evidence(saved, lambda: ["run_1"])
+    gateway.keep_evidence(saved)
     root = gateway.root
     assert gateway.stop()["released"] and not root.exists()
     assert gateway.evidence == {
@@ -380,7 +380,7 @@ def test_stop__keeps_run_status_and_log_before_the_folder_is_deleted(
     assert runs[0]["status"]["usage"] == {"output_tokens": 4}  # token counts are not credentials
     assert saved.stat().st_mode & 0o777 == 0o700
     assert all(p.stat().st_mode & 0o777 == 0o600 for p in saved.iterdir())
-    assert "xxxx" in (saved / "gateway.log").read_text()
+    assert "Bearer ***" in (saved / "gateway.log").read_text()
     for path in saved.iterdir():  # no key, no scope, no Hermes key file
         text = path.read_text()
         assert gateway.api_key not in text and "scope-" not in text and "API_SERVER_KEY" not in text
@@ -388,7 +388,7 @@ def test_stop__keeps_run_status_and_log_before_the_folder_is_deleted(
     assert "Bearer ***" in (saved / "gateway.log").read_text()
 
 
-def test_stop__only_the_named_runs_and_a_bounded_log_are_kept(
+def test_stop__all_runs_and_a_bounded_log_are_kept(
     checkout, selected, stub, gateways, tmp_path, monkeypatch
 ):
     """Catches: an unbounded log copy, or another run's status kept under this attempt."""
@@ -398,10 +398,11 @@ def test_stop__only_the_named_runs_and_a_bounded_log_are_kept(
     gateway = gateways(checkout, selected, stub)
     run_one_failed_run(gateway, selected, "boom")
     saved = tmp_path / "saved"
-    gateway.keep_evidence(saved, lambda: ["run_other"])
+    gateway.keep_evidence(saved)
     assert gateway.stop()["released"]
-    assert json.loads((saved / "gateway-run-status.json").read_text()) == []
+    assert [r["run_id"] for r in json.loads((saved / "gateway-run-status.json").read_text())] == ["run_1"]
     assert 0 < (saved / "gateway.log").stat().st_size <= 1000
+    assert "x" * 100 not in (saved / "gateway.log").read_text()
 
 
 def test_stop__copy_fails__gateway_is_still_stopped_and_the_folder_removed(
@@ -412,25 +413,23 @@ def test_stop__copy_fails__gateway_is_still_stopped_and_the_folder_removed(
     run_one_failed_run(gateway, selected, "boom")
     blocker = tmp_path / "records"
     blocker.write_text("a file where the evidence folder should be")
-    gateway.keep_evidence(blocker / "attempt", lambda: ["run_1"])
+    gateway.keep_evidence(blocker / "attempt")
     root = gateway.root
     result = gateway.stop()
     assert result["released"] and port_closed(gateway.port) and not root.exists()
     assert gateway.evidence["saved"] == [] and gateway.evidence["errors"]
 
 
-def test_stop__run_id_callback_raises__gateway_is_still_stopped(checkout, selected, stub, gateways, tmp_path):
-    """Catches: a failing run-id lookup skipping the folder removal."""
+def test_stop__missing_status_database_is_reported(checkout, selected, stub, gateways, tmp_path):
+    """Catches: a missing status store being reported as a successful empty export."""
     gateway = gateways(checkout, selected, stub)
-    run_one_failed_run(gateway, selected, "boom")
-
-    def broken():
-        raise RuntimeError("no run ids")
-
-    gateway.keep_evidence(tmp_path / "saved", broken)
+    gateway.prepare()
+    gateway.start()
+    (gateway.root / "hermes" / "runs_idempotency.db").unlink()
+    gateway.keep_evidence(tmp_path / "saved")
     root = gateway.root
     assert gateway.stop()["released"] and not root.exists()
-    assert any("no run ids" in e for e in gateway.evidence["errors"])
+    assert any("database is missing" in e for e in gateway.evidence["errors"])
     assert gateway.evidence["saved"] == ["gateway.log"]
 
 

@@ -393,7 +393,6 @@ def test_hermes_live__status_read_times_out_once__same_run_completes(hermes_fake
     client = start(hermes_fake)
     assert poll_until_done(client, "night-task:1").text == "page task response"
     assert hermes_fake.status_reads == 2  # the slow read, then one more read of the same run
-    assert client.pending["night-task:1"].status_retries == 1
 
 
 def test_hermes_live__two_status_timeouts_in_a_row__run_fails_with_the_timeout_recorded(hermes_fake):
@@ -406,7 +405,7 @@ def test_hermes_live__two_status_timeouts_in_a_row__run_fails_with_the_timeout_r
     assert failed.value.evidence["cause_type"] == "TimeoutError"
     assert failed.value.evidence["cause_message"] == "timed out"
     assert failed.value.evidence["hermes_run_id"] == "run_1"
-    assert failed.value.evidence["status_read_retries"] == 1
+    assert "status_read_retries" not in failed.value.evidence
     assert "hermes_run_error" not in failed.value.evidence
     assert isinstance(failed.value.__cause__, TimeoutError)
 
@@ -446,7 +445,7 @@ def test_hermes_live__cancelled_after_a_timeout__is_not_retried(hermes_fake):
     client.pending["night-task:1"].cancel_requested.set()
     pending = client.pending["night-task:1"]
     assert wait_until(pending.finished.is_set)
-    assert hermes_fake.status_reads == 1 and pending.status_retries == 0
+    assert hermes_fake.status_reads == 1
     client.pending["night-task:1"].thread.join(1)
 
 

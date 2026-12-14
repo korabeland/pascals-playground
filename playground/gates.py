@@ -65,6 +65,8 @@ class Guard:
         self.started = clock.monotonic()
         self.swaps = []
         self.last_sample = None
+        self.builder_loading = False  # the Hermes builder's first request is in flight
+        self.builder_loaded = False  # its first reply has arrived; never reopened
 
     @staticmethod
     def window_open(spec, now):
@@ -124,7 +126,7 @@ class Guard:
             return False
 
     @staticmethod
-    def validate_reading(spec, reading, mono, *, admission=False, swaps, emit):
+    def validate_reading(spec, reading, mono, *, admission=False, swaps, emit, builder_loading=False):
         if not Guard.valid_reading(reading):
             raise Stop("invalid_reading", "setup_failure" if admission else "failed")
         data = dict(reading) if isinstance(reading, dict) else vars(reading)
@@ -139,7 +141,11 @@ class Guard:
             raise Stop("own_memory_limit")
         if data["tool_gib"] > spec.limits.tool_gib:
             raise Stop("tool_memory_limit")
-        if data.get("pressure") != "normal":
+        pressure = data.get("pressure")
+        # While the builder model loads (its first request up to its first reply) macOS may report
+        # "warning"; that alone is not a stop. "critical", any other reading, and every other time
+        # (admission included) still need "normal".
+        if pressure != "normal" and not (builder_loading and not admission and pressure == "warning"):
             raise Stop("memory_pressure", outcome)
         if not data.get("mains"):
             raise Stop("mains_lost", "setup_failure" if admission else "operational_abort")
@@ -221,7 +227,15 @@ class Guard:
             m = self.host.memory()
             mono = self.clock.monotonic()
             self.last_sample = mono
-            self.validate_reading(self.spec, m, mono, admission=admission, swaps=self.swaps, emit=self.emit)
+            self.validate_reading(
+                self.spec,
+                m,
+                mono,
+                admission=admission,
+                swaps=self.swaps,
+                emit=self.emit,
+                builder_loading=self.builder_loading,
+            )
 
         if sampled:
             if self.gateway.identity() != (self.spec.profile_hash, self.spec.models):
@@ -231,6 +245,13 @@ class Guard:
                 expected = (review.reviewer_profile_hash, review.reviewer_models)
                 if self.reviewer is None or self.reviewer.identity() != expected:
                     raise Stop("configuration_drift", "setup_failure")
+
+    def open_builder_load(self):
+        if not self.builder_loaded:
+            self.builder_loading = True
+
+    def close_builder_load(self):
+        self.builder_loading, self.builder_loaded = False, True
 
     def approval(self):
         a = self.spec.approval

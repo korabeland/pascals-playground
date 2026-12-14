@@ -382,6 +382,7 @@ def run_arm(args, env, records):
                 **released[0],
                 "code_sha256": private.code_sha256,
                 "memory_mib_at_stop": memory,
+                **({"evidence": private.evidence} if getattr(private, "evidence", None) else {}),
             }
         return released[0]["released"] if released else True
 
@@ -410,6 +411,19 @@ def run_arm(args, env, records):
         activity = Activity()
         private = env.gateway(selected, args)
         gateway = HermesGateway(selected, activity, private.endpoint, private.api_key)
+
+        def gateway_run_ids():
+            try:
+                events = records.read(attempt_id)["log"]
+            except KeyError:  # pre-admission exits have no attempt record or run IDs
+                return []
+            return [event["data"]["run_id"] for event in events if event["kind"] == "gateway_run"]
+
+        # Before stop() deletes the gateway's folder, its run status and log are copied here.
+        private.keep_evidence(
+            records.root / "pilot-gateway" / attempt_id,
+            gateway_run_ids,
+        )
         spec = arm_spec(
             attempt_id=attempt_id,
             arm=args.arm,

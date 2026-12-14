@@ -2,6 +2,7 @@
 
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 import urllib.request
@@ -22,6 +23,17 @@ for path in (
 if options.get("startup_exit"):
     sys.exit(options["startup_exit"])
 port = int(os.environ["API_SERVER_PORT"])
+# Like Hermes's durable run-status store: only run ids and public status, never a request body or a key.
+runs_db = sqlite3.connect(home / "runs_idempotency.db", check_same_thread=False)
+runs_db.execute("PRAGMA journal_mode=WAL")
+runs_db.execute(
+    "CREATE TABLE IF NOT EXISTS run_idempotency (scope TEXT NOT NULL, idempotency_key TEXT NOT NULL,"
+    " fingerprint TEXT NOT NULL, run_id TEXT NOT NULL, status_json TEXT NOT NULL,"
+    " created_at REAL NOT NULL, updated_at REAL NOT NULL, PRIMARY KEY (scope, idempotency_key))"
+)
+if options.get("log_lines"):  # gateway log noise: a bearer header the log must not keep, then a long tail
+    print("request header Authorization: Bearer " + key, flush=True)
+    print("x" * options["log_lines"], flush=True)
 (home / "seen.json").write_text(
     json.dumps(
         {"env": dict(os.environ), "argv": sys.argv, "code_root_has_env": (code_root / ".env").exists()}
@@ -62,6 +74,15 @@ class Handler(BaseHTTPRequestHandler):
             urllib.request.urlopen(
                 urllib.request.Request(model_url + "/chat/completions", b"{}"), timeout=5
             ).read()
+            failed = {"status": "failed", "error": options["run_error"]} if options.get("run_error") else {}
+            status = {"run_id": "run_1", "status": "started", "usage": {"output_tokens": 4}, **failed}
+            runs_db.execute(
+                "INSERT OR REPLACE INTO run_idempotency VALUES ('scope-"
+                + key
+                + "','idem','fp','run_1',?,1.0,2.0)",
+                (json.dumps(status),),
+            )
+            runs_db.commit()
             return self.send({"run_id": "run_1", "status": "started"}, 202)
         if method == "POST" and path == "/v1/runs/run_1/stop":
             return self.send({"status": "stopping"})

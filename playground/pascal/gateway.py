@@ -20,6 +20,7 @@ from urllib.parse import quote, urlsplit
 
 
 MAX_REPLY_BYTES = 262144
+MAX_DETAIL_CHARS = 2000  # bound on any Hermes or client error text kept in a record
 
 
 @dataclass(frozen=True)
@@ -43,6 +44,7 @@ class Pending:
     thread: object = None
     control: object = None
     run_id: str | None = None
+    status_retries: int = 0  # timed-out run-status reads that were read once more
 
 
 class Gateway:
@@ -241,6 +243,30 @@ class Gateway:
         return all(p.finished.is_set() and p.released.is_set() for p in self.pending.values())
 
 
+class HermesRunError(RuntimeError):
+    """Hermes reported a terminal run status other than completed.
+
+    The message stays "Hermes run did not complete"; Hermes's own status and
+    error text ride along as evidence only.
+    """
+
+    def __init__(self, message, *, status=None, run_error=None):
+        super().__init__(message)
+        self.status, self.run_error = status, run_error
+
+
+class HermesRunFailed(RuntimeError):
+    """What poll() raises for a failed run; same text and type family as before.
+
+    `evidence` holds the underlying exception and, for a terminal Hermes
+    failure, the run's own error text. It is additional detail only.
+    """
+
+    def __init__(self, message, evidence):
+        super().__init__(message)
+        self.evidence = evidence
+
+
 class HermesGateway:
     """Hermes v0.23 API-server client for explicitly admitted night attempts.
 
@@ -374,11 +400,15 @@ class HermesGateway:
                 if self.run_id_callback is not None:
                     self.run_id_callback(request_id, run_id)
                 while time.monotonic() < deadline and not pending.cancel_requested.is_set():
-                    status = self._exchange("GET", "/v1/runs/" + quote(run_id, safe=""), timeout=0.25)
+                    status = self._read_status(run_id, pending, deadline)
                     state = status.get("status")
                     if state in self.TERMINAL:
                         if state != "completed":
-                            raise RuntimeError("Hermes run did not complete")
+                            raise HermesRunError(
+                                "Hermes run did not complete",
+                                status=state,
+                                run_error=self._detail_text(status.get("error")),
+                            )
                         runtime = status.get("runtime", {})
                         if (
                             runtime.get("provider") != payload["provider"]
@@ -405,12 +435,56 @@ class HermesGateway:
         pending.thread = threading.Thread(target=create_run, daemon=True)
         pending.thread.start()
 
+    def _read_status(self, run_id, pending, deadline):
+        """One run-status read. A socket timeout earns exactly one more read of the same run.
+
+        The read is read-only. A busy gateway (Hermes sets an agent up
+        synchronously) can miss the short socket timeout while the run is
+        healthy. The deadline and cancellation are checked again before the
+        extra read; a second timeout, or any other error, fails as before.
+        """
+        path = "/v1/runs/" + quote(run_id, safe="")
+        try:
+            return self._exchange("GET", path, timeout=0.25)
+        except TimeoutError:
+            if time.monotonic() >= deadline or pending.cancel_requested.is_set():
+                raise
+            pending.status_retries += 1
+        return self._exchange("GET", path, timeout=0.25)
+
+    def _detail_text(self, value):
+        """Bounded text for a record, with this client's key removed."""
+        if value is None:
+            return None
+        if not isinstance(value, str):
+            try:
+                value = json.dumps(value, sort_keys=True, default=str)
+            except (TypeError, ValueError):
+                value = repr(value)
+        return value.replace(self.api_key, "***")[:MAX_DETAIL_CHARS]
+
+    def _evidence(self, pending):
+        """What the record keeps about a failed run, beyond the generic failure text."""
+        error = pending.error
+        evidence = {
+            "cause_type": type(error).__name__,
+            "cause_message": self._detail_text(str(error)),
+        }
+        if pending.run_id:
+            evidence["hermes_run_id"] = pending.run_id
+        if pending.status_retries:
+            evidence["status_read_retries"] = pending.status_retries
+        if isinstance(error, HermesRunError):
+            evidence["hermes_run_status"] = error.status
+            evidence["hermes_run_error"] = error.run_error
+        return evidence
+
     def poll(self, request_id):
         pending = self.pending[request_id]
         if pending.cancel_requested.is_set() or not pending.finished.is_set():
             return None
         if pending.error:
-            raise RuntimeError("Hermes run failed") from pending.error
+            raise HermesRunFailed("Hermes run failed", self._evidence(pending)) from pending.error
         return pending.reply
 
     def _stop(self, pending):

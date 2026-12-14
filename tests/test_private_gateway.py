@@ -346,3 +346,96 @@ def test_gateway__model_endpoint_must_be_loopback_and_not_pascals_port(checkout,
     ):
         with pytest.raises(ValueError, match="loopback"):
             PrivateGateway(HermesRuntime(checkout), selected, model_endpoint=endpoint, lease_seconds=5)
+
+
+def run_one_failed_run(gateway, selected, error):
+    """Start the fake gateway so its next run ends failed, and submit that one run."""
+    gateway.prepare()
+    (gateway.root / "hermes/fake.json").write_text(json.dumps({"run_error": error, "log_lines": 5000}))
+    gateway.start()
+    client = HermesGateway(selected, Activity(), gateway.endpoint, gateway.api_key)
+    client.profile.verify()
+    client._exchange("POST", "/v1/runs", {"input": "x"}, timeout=5)
+
+
+def test_stop__keeps_run_status_and_log_before_the_folder_is_deleted(
+    checkout, selected, stub, gateways, tmp_path
+):
+    """Catches: a failed run whose gateway status and log vanish with the temporary folder."""
+    gateway = gateways(checkout, selected, stub)
+    run_one_failed_run(gateway, selected, "model server refused the request")
+    saved = tmp_path / "records/pilot-gateway/attempt-1"
+    gateway.keep_evidence(saved, lambda: ["run_1"])
+    root = gateway.root
+    assert gateway.stop()["released"] and not root.exists()
+    assert gateway.evidence == {
+        "folder": str(saved),
+        "saved": ["gateway-run-status.json", "gateway.log"],
+        "errors": [],
+    }
+    runs = json.loads((saved / "gateway-run-status.json").read_text())
+    assert [r["run_id"] for r in runs] == ["run_1"]
+    assert runs[0]["status"]["status"] == "failed"
+    assert runs[0]["status"]["error"] == "model server refused the request"
+    assert runs[0]["status"]["usage"] == {"output_tokens": 4}  # token counts are not credentials
+    assert saved.stat().st_mode & 0o777 == 0o700
+    assert all(p.stat().st_mode & 0o777 == 0o600 for p in saved.iterdir())
+    assert "xxxx" in (saved / "gateway.log").read_text()
+    for path in saved.iterdir():  # no key, no scope, no Hermes key file
+        text = path.read_text()
+        assert gateway.api_key not in text and "scope-" not in text and "API_SERVER_KEY" not in text
+    assert sorted(p.name for p in saved.iterdir()) == ["gateway-run-status.json", "gateway.log"]
+    assert "Bearer ***" in (saved / "gateway.log").read_text()
+
+
+def test_stop__only_the_named_runs_and_a_bounded_log_are_kept(
+    checkout, selected, stub, gateways, tmp_path, monkeypatch
+):
+    """Catches: an unbounded log copy, or another run's status kept under this attempt."""
+    import playground.private_gateway as module
+
+    monkeypatch.setattr(module, "EVIDENCE_LOG_BYTES", 1000)
+    gateway = gateways(checkout, selected, stub)
+    run_one_failed_run(gateway, selected, "boom")
+    saved = tmp_path / "saved"
+    gateway.keep_evidence(saved, lambda: ["run_other"])
+    assert gateway.stop()["released"]
+    assert json.loads((saved / "gateway-run-status.json").read_text()) == []
+    assert 0 < (saved / "gateway.log").stat().st_size <= 1000
+
+
+def test_stop__copy_fails__gateway_is_still_stopped_and_the_folder_removed(
+    checkout, selected, stub, gateways, tmp_path
+):
+    """Catches: a failed evidence copy delaying or skipping gateway cleanup."""
+    gateway = gateways(checkout, selected, stub)
+    run_one_failed_run(gateway, selected, "boom")
+    blocker = tmp_path / "records"
+    blocker.write_text("a file where the evidence folder should be")
+    gateway.keep_evidence(blocker / "attempt", lambda: ["run_1"])
+    root = gateway.root
+    result = gateway.stop()
+    assert result["released"] and port_closed(gateway.port) and not root.exists()
+    assert gateway.evidence["saved"] == [] and gateway.evidence["errors"]
+
+
+def test_stop__run_id_callback_raises__gateway_is_still_stopped(checkout, selected, stub, gateways, tmp_path):
+    """Catches: a failing run-id lookup skipping the folder removal."""
+    gateway = gateways(checkout, selected, stub)
+    run_one_failed_run(gateway, selected, "boom")
+
+    def broken():
+        raise RuntimeError("no run ids")
+
+    gateway.keep_evidence(tmp_path / "saved", broken)
+    root = gateway.root
+    assert gateway.stop()["released"] and not root.exists()
+    assert any("no run ids" in e for e in gateway.evidence["errors"])
+    assert gateway.evidence["saved"] == ["gateway.log"]
+
+
+def test_stop__nothing_is_kept_unless_asked(checkout, selected, stub, gateways):
+    gateway = gateways(checkout, selected, stub)
+    gateway.prepare()
+    gateway.start()
+    assert gateway.stop()["released"] and gateway.evidence is None

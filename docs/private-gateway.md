@@ -72,10 +72,10 @@ The client reads a run's status with a 250 ms socket timeout. Hermes sets an
 agent up synchronously when a run starts, so a healthy run can be too busy to
 answer one read. A socket timeout on that read-only request is now read once
 more for the same run id. The retry timeout is at most 250 ms and can be
-shorter when less time remains. A second timeout, a terminal `failed` status, an
-expired request deadline or a requested cancellation still fails the run as
-before. Submission and stop calls are never retried, and no timeout value
-changed.
+shorter when less time remains. A second timeout, any non-completed terminal
+status, an expired request deadline or a requested cancellation still fails the
+run as before. Submission and stop calls are never retried, and no timeout
+value changed.
 
 Failure text stays `Hermes run failed`, and the outcome classification does not
 change. The attempt's `error` event now also carries, as extra evidence only:

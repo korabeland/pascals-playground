@@ -55,6 +55,8 @@ RULES = {
     "C1.files": lambda files: all(name in files for name in PAGE),
     "C6.mouse": lambda files: "pointer" in files.get("scene.js", ""),
 }
+PRESSURE = multiprocessing.get_context("fork").Value("i", 1)  # shared with the forked worker
+PRESSURE_NAMES = {1: "normal", 2: "warning", 4: "critical"}
 COACH = "DIAGNOSIS: The page ignores the mouse.\nNEXT STEP: Add a pointer handler that moves the scene.\n"
 
 
@@ -73,6 +75,9 @@ class Lab:
         self.linger_reviewer = False
         self.reviewer_delay = 0
         self.unload_on_run_end = False
+        self.hold = None  # (seconds, pressure while held, pressure after): the first run answers late
+        self.run_error = None  # Hermes's own error text; every new run ends failed with it
+        self.slow_status_reads = 0  # the next N run-status reads answer after the client's 250 ms timeout
 
     def load(self, model):
         with self.lock:
@@ -138,7 +143,14 @@ def handler(lab, kind):
             if self.path.startswith(prefix + "/runs/"):
                 with lab.lock:
                     run = lab.runs.get(self.path.rsplit("/", 1)[1])
-                return self.send(run) if run else self.send({"error": "not found"}, 404)
+                    slow = lab.slow_status_reads > 0
+                    lab.slow_status_reads -= slow
+                if slow:
+                    time.sleep(0.4)
+                try:
+                    return self.send(run) if run else self.send({"error": "not found"}, 404)
+                except OSError:  # the client gave up on a slow answer
+                    return
             return self.send({"error": "not found"}, 404)
 
         def do_POST(self):
@@ -185,10 +197,29 @@ def handler(lab, kind):
                         "usage": {"output_tokens": 40},
                         "runtime": {"provider": payload["provider"], "model": payload["model"]},
                     }
+                    if lab.run_error:
+                        lab.runs[run_id] = {"run_id": run_id, "status": "failed", "error": lab.run_error}
+                    if lab.hold and len(lab.runs) == 1:
+                        seconds, during, after = lab.hold
+                        finished = dict(lab.runs[run_id])
+                        lab.runs[run_id] = {"run_id": run_id, "status": "running"}
+                        PRESSURE.value = during
+
+                        def finish(run_id=run_id, finished=finished, after=after):
+                            with lab.lock:
+                                if lab.runs[run_id]["status"] == "running":
+                                    lab.runs[run_id] = finished
+                                    PRESSURE.value = after
+
+                        threading.Timer(seconds, finish).start()
                     if lab.unload_on_run_end:
                         lab.resident.discard(payload["model"])
                 return self.send({"run_id": run_id, "status": "started"}, 202)
             if self.path.startswith(prefix + "/runs/") and self.path.endswith("/stop"):
+                with lab.lock:
+                    run = lab.runs.get(self.path.split("/")[-2])
+                    if run and run["status"] == "running":
+                        run["status"] = "cancelled"
                 return self.send({"status": "stopping"})
             return self.send({"error": "not found"}, 404)
 
@@ -199,8 +230,11 @@ class FakePrivateGateway:
     """The arm's private gateway, with the lab's fake Hermes playing the Runs API it would serve."""
 
     def __init__(self, lab, *, fail_start=False, released=True):
+        self.lab = lab
         self.endpoint, self.api_key, self.code_sha256 = lab.hermes, "fake-key", "c" * 64
         self.fail_start, self.released, self.events = fail_start, released, []
+        self.kept = self.evidence = None
+        self.started = False
 
     def prepare(self):
         self.events.append("prepare")
@@ -210,12 +244,27 @@ class FakePrivateGateway:
         self.events.append("start")
         if self.fail_start:
             raise PrivateGatewayError("gateway exited during startup")
+        self.started = True
 
     def memory(self):
         return 3, 250.0
 
+    def keep_evidence(self, folder):
+        self.kept = folder
+
     def stop(self):
         self.events.append("stop")
+        if self.kept and self.started and self.released:
+            folder = self.kept
+            folder.mkdir(parents=True)
+            (folder / "gateway.log").write_text("gateway log")
+            runs = [dict(run) for run in self.lab.runs.values()]
+            (folder / "gateway-run-status.json").write_text(json.dumps(runs))
+            self.evidence = {
+                "folder": str(folder),
+                "saved": ["gateway-run-status.json", "gateway.log"],
+                "errors": [],
+            }
         return {
             "released": self.released,
             "reason": "stop_requested",
@@ -236,6 +285,7 @@ def lab():
     state.ollama = f"http://127.0.0.1:{servers[0].server_port}"
     state.hermes = f"http://127.0.0.1:{servers[1].server_port}/p/playground"
     state.private = FakePrivateGateway(state)
+    PRESSURE.value = 1
     try:
         yield state
     finally:
@@ -258,7 +308,8 @@ class Host:
         self.delay = delay
 
     def memory(self):
-        return Reading(time.monotonic(), 20, own_gib=1, awake_seconds=20_000)
+        pressure = PRESSURE_NAMES[PRESSURE.value]
+        return Reading(time.monotonic(), 20, own_gib=1, awake_seconds=20_000, pressure=pressure)
 
     def priority(self):
         # A live tenant reading runs Nightshift's readers and can take longer
@@ -528,7 +579,9 @@ def test_pilot_arm__private_gateway__prepared_started_after_admission_and_stoppe
     code, summary, record = run_arm(lab, inputs, "solo", capsys)
     assert code == 0, summary
     assert lab.private.events == ["prepare", "start", "stop"]
-    assert summary["gateway"] == {
+    gateway = dict(summary["gateway"])
+    assert gateway.pop("evidence")["errors"] == []  # the run status and log copy, see the failed-run tests
+    assert gateway == {
         "released": True,
         "reason": "stop_requested",
         "leftover": [],
@@ -547,6 +600,7 @@ def test_pilot_arm__not_admitted__gateway_never_started_and_still_cleaned(lab, i
     code, summary, _ = run_arm(lab, inputs, "full", capsys, jobs=(job,))
     assert code == 1 and summary["reason"] == "not_admitted"
     assert lab.private.events == ["prepare", "stop"]
+    assert lab.private.kept is None
 
 
 def test_pilot_arm__gateway_will_not_start__recorded_and_no_run_made(lab, inputs, capsys):
@@ -1086,3 +1140,60 @@ def test_pilot_arm__rejects_env_file_option(capsys):
             ]
         )
     assert "unrecognized arguments: --env-file settings" in capsys.readouterr().err
+
+
+def error_events(record):
+    return [e["data"] for e in record["log"] if e["kind"] == "error"]
+
+
+def test_pilot_arm__status_read_times_out_once__same_run_completes_and_arm_passes(lab, inputs, capsys):
+    """Catches: a healthy run failed because one 250 ms status read timed out."""
+    lab.slow_status_reads = 1
+    code, summary, record = run_arm(lab, inputs, "solo", capsys)
+    assert code == 0, summary
+    assert record["outcome"]["status"] == "passed", record["outcome"]
+    assert error_events(record) == []
+    assert lab.slow_status_reads == 0
+
+
+def test_pilot_arm__two_status_timeouts__failure_keeps_the_client_exception(lab, inputs, capsys):
+    """Catches: the record holding only 'RuntimeError: Hermes run failed' for a timed-out read."""
+    lab.slow_status_reads = 2
+    code, summary, record = run_arm(lab, inputs, "solo", capsys)
+    assert (record["outcome"]["status"], record["outcome"]["kind"]) == ("failed", "worker_error")
+    (error,) = error_events(record)
+    assert error["message"] == "Hermes run failed"
+    assert error["type"] == "HermesRunFailed"
+    assert error["cause_type"] == "TimeoutError" and error["cause_message"] == "timed out"
+    assert error["hermes_run_id"] == "run_1" and "status_read_retries" not in error
+    assert "hermes_run_error" not in error
+
+
+def test_pilot_arm__terminal_failed_run__error_text_and_gateway_evidence_are_recorded(lab, inputs, capsys):
+    """Catches: Hermes's returned error discarded, or the gateway's run list lost before cleanup."""
+    lab.run_error = "model server returned 500: context too long"
+    code, summary, record = run_arm(lab, inputs, "solo", capsys)
+    assert (record["outcome"]["status"], record["outcome"]["kind"]) == ("failed", "worker_error")  # unchanged
+    (error,) = error_events(record)
+    assert error["message"] == "Hermes run failed"
+    assert error["hermes_run_error"] == "model server returned 500: context too long"
+    assert error["hermes_run_status"] == "failed"
+    assert error["cause_type"] == "HermesRunError" and error["cause_message"] == "Hermes run did not complete"
+    evidence = summary["gateway"]["evidence"]
+    folder = inputs.records / "pilot-gateway" / summary["attempt_id"]
+    assert evidence == {
+        "folder": str(folder),
+        "saved": ["gateway-run-status.json", "gateway.log"],
+        "errors": [],
+    }
+    assert (folder / "gateway.log").read_text() == "gateway log"
+    assert json.loads((folder / "gateway-run-status.json").read_text())[0]["status"] == "failed"
+    assert "admission" not in json.dumps(summary["gateway"])  # the stop-reason path is not touched
+
+
+def test_pilot_arm__critical_pressure__stops(lab, inputs, capsys):
+    """Catches: critical pressure being accepted."""
+    lab.hold = (4.0, 4, 1)
+    code, summary, record = run_arm(lab, inputs, "solo", capsys)
+    assert (record["outcome"]["status"], record["outcome"]["kind"]) == ("failed", "memory_pressure")
+    assert not [e for e in record["log"] if e["kind"] == "reply"]

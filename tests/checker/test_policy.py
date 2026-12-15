@@ -150,6 +150,19 @@ def test_limits__healthy_swap_decrease__passes(rig):
     assert runner_evidence(record)["passed"]
 
 
+def test_checker__warning_is_pilot_only_and_critical_is_rejected(rig):
+    record = rig(actions=(Request("synthetic request"),))
+    trace = record["resources"]["trace"]
+    reading = dict(trace[-1], at=trace[-1]["at"] + 1)
+    trace.append(reading)
+    reading["pressure"] = "warning"
+    assert runner_evidence(record)["passed"] is False
+    record["local_only_proof"]["mode"] = "pilot-night-live"
+    assert runner_evidence(record)["passed"]
+    reading["pressure"] = "critical"
+    assert runner_evidence(record)["passed"] is False
+
+
 def test_reviewer__released_request_is_reconciled_without_refunding_request(rig):
     record = rig()
     now = record["time"]["start"]

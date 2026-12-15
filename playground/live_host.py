@@ -124,7 +124,15 @@ class MacHost:
             dawn += timedelta(days=1)
         awake = (dawn.astimezone(timezone.utc) - now.astimezone(timezone.utc)).total_seconds() if held else 0
         return Reading(
-            at, free, swap, PRESSURE_LEVELS.get(level, "unknown"), mains, awake, rss, tool, cause="unknown"
+            at,
+            free,
+            swap,
+            PRESSURE_LEVELS.get(level, "unknown"),
+            mains,
+            awake,
+            rss,
+            tool,
+            cause="unknown",
         )
 
     def priority(self):

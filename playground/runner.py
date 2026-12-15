@@ -13,7 +13,7 @@ from types import SimpleNamespace
 from .contracts import Checker, Clock, Gateway, Host, Request, Reviewer, Spec, Tool, Tools
 from .gates import CLEANUP_SECONDS, EASTERN, Guard, Lease, SAMPLE_SECONDS, Stop
 from .records import Records
-from .pascal.gateway import HermesGateway
+from .pascal.gateway import HermesGateway, HermesRunFailed
 from .transport import HermesControl, OwnedControl, policy
 
 
@@ -263,6 +263,7 @@ class Attempt:
         outcome, reason = "failed", "worker_crash"
         try:
             transport_policy = policy(services, spec)
+            self.guard.allow_warning_pressure = transport_policy["mode"] == "pilot-night-live"
             if hasattr(services.checker, "bind_emit"):
                 services.checker.bind_emit(self.emit)
             if hasattr(services.checker, "bind_guard"):
@@ -334,7 +335,15 @@ class Attempt:
         except Stop as stop:
             outcome, reason = stop.outcome, stop.reason
         except Exception as exc:
-            self.emit("error", {"type": type(exc).__name__, "message": str(exc)})
+            # `evidence` (a Hermes run failure's underlying exception and error text) is extra detail only.
+            self.emit(
+                "error",
+                {
+                    "type": type(exc).__name__,
+                    "message": str(exc),
+                    **(exc.evidence if isinstance(exc, HermesRunFailed) else {}),
+                },
+            )
             outcome, reason = "failed", "worker_error"
         finally:
             # Cleanup belongs inside the attempt deadline. Closing is sticky.
@@ -604,6 +613,8 @@ def _reviewer_supervisor_refusal(
     admission,
     emit_memory,
     emit_invalid_memory,
+    *,
+    allow_warning=False,
 ):
     """Keep safety checks live while the owned worker waits in blocking HTTP."""
     mono = services.clock.monotonic()
@@ -666,6 +677,7 @@ def _reviewer_supervisor_refusal(
                 reading,
                 mono,
                 admission=admission,
+                allow_warning=allow_warning,
                 swaps=swap_history,
                 emit=emit_memory,
             )
@@ -799,6 +811,7 @@ def run_attempt(spec: Spec, actions, services: Services, records: Records):
                         parent_admission,
                         lambda kind, reading: records.event(spec.attempt_id, kind, reading),
                         lambda: records.event(spec.attempt_id, "error", {"type": "InvalidReading"}),
+                        allow_warning=pilot_live,
                     )
                     outcome, reason, signal_at, signal_known, memory_sampled_at = refusal
                     if reason is not None:
@@ -858,6 +871,7 @@ def run_attempt(spec: Spec, actions, services: Services, records: Records):
                                     data[1],
                                     time.monotonic(),
                                     admission=parent_admission,
+                                    allow_warning=pilot_live,
                                     swaps=swap_history,
                                     emit=lambda *_: None,
                                 )

@@ -63,6 +63,7 @@ class Guard:
         self.reviewer = reviewer
         self.emit, self.lease = emit, lease
         self.started = clock.monotonic()
+        self.allow_warning_pressure = False
         self.swaps = []
         self.last_sample = None
 
@@ -124,7 +125,16 @@ class Guard:
             return False
 
     @staticmethod
-    def validate_reading(spec, reading, mono, *, admission=False, swaps, emit):
+    def validate_reading(
+        spec,
+        reading,
+        mono,
+        *,
+        admission=False,
+        allow_warning=False,
+        swaps,
+        emit,
+    ):
         if not Guard.valid_reading(reading):
             raise Stop("invalid_reading", "setup_failure" if admission else "failed")
         data = dict(reading) if isinstance(reading, dict) else vars(reading)
@@ -139,7 +149,8 @@ class Guard:
             raise Stop("own_memory_limit")
         if data["tool_gib"] > spec.limits.tool_gib:
             raise Stop("tool_memory_limit")
-        if data.get("pressure") != "normal":
+        pressure = data.get("pressure")
+        if pressure != "normal" and not (allow_warning and not admission and pressure == "warning"):
             raise Stop("memory_pressure", outcome)
         if not data.get("mains"):
             raise Stop("mains_lost", "setup_failure" if admission else "operational_abort")
@@ -221,7 +232,15 @@ class Guard:
             m = self.host.memory()
             mono = self.clock.monotonic()
             self.last_sample = mono
-            self.validate_reading(self.spec, m, mono, admission=admission, swaps=self.swaps, emit=self.emit)
+            self.validate_reading(
+                self.spec,
+                m,
+                mono,
+                admission=admission,
+                allow_warning=self.allow_warning_pressure,
+                swaps=self.swaps,
+                emit=self.emit,
+            )
 
         if sampled:
             if self.gateway.identity() != (self.spec.profile_hash, self.spec.models):

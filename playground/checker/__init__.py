@@ -24,6 +24,7 @@ def runner_evidence(record):
     try:
         resources, log = record["resources"], record["log"]
         limits, trace = resources["limits"], resources["trace"]
+        allow_warning = record.get("local_only_proof", {}).get("mode") == "pilot-night-live"
         if not trace:
             raise ValueError("missing memory and power samples")
         numbers = list(limits.values()) + [
@@ -46,6 +47,7 @@ def runner_evidence(record):
                 failures.append("invalid memory sample")
             if (
                 reading["pressure"] != "normal"
+                and not (allow_warning and i > 0 and reading["pressure"] == "warning")
                 or not reading["mains"]
                 or reading["free_gib"] < 4
                 or reading["own_gib"] > 10

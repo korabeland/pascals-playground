@@ -995,3 +995,51 @@ def test_cancel__missing_source_timestamp__cannot_certify_captain_target(rig):
     assert cancel["signal_time_known"] is False
     assert cancel["target_met"] is False
     assert record["outcome"]["status"] == "operational_abort"
+
+
+@pytest.mark.parametrize(
+    "pressure,admission,allow_warning,passes",
+    [
+        ("warning", False, False, False),
+        ("warning", False, True, True),
+        ("warning", True, False, False),
+        ("warning", True, True, False),
+        ("critical", False, True, False),
+        ("surprise", False, True, False),
+        (None, False, True, False),
+        ("normal", False, False, True),
+    ],
+)
+def test_pressure__warning_is_pilot_only_and_critical_is_rejected(pressure, admission, allow_warning, passes):
+    """Catches: non-pilot warning continuation or critical pressure acceptance."""
+    from playground.gates import Guard, Stop
+    from types import SimpleNamespace
+
+    reading = {
+        "at": 10.0,
+        "free_gib": 20.0,
+        "swap_gib": 0.0,
+        "own_gib": 1.0,
+        "tool_gib": 0.0,
+        "awake_seconds": 20000.0,
+        "mains": True,
+        "cause": "self",
+        **({} if pressure is None else {"pressure": pressure}),
+    }
+    from playground.contracts import Limits
+
+    spec = SimpleNamespace(limits=Limits())
+    call = lambda: Guard.validate_reading(  # noqa: E731
+        spec,
+        reading,
+        10.0,
+        admission=admission,
+        allow_warning=allow_warning,
+        swaps=[],
+        emit=lambda *_: None,
+    )
+    if passes:
+        call()
+    else:
+        with pytest.raises(Stop, match="memory_pressure"):
+            call()

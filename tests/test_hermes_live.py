@@ -15,7 +15,7 @@ import pytest
 
 from playground.pascal.activity import Activity, Monitor, PriorityHost
 from playground.pascal.builders import select_builder_profile
-from playground.pascal.gateway import HermesGateway
+from playground.pascal.gateway import HermesGateway, HermesRunFailed
 from playground.pascal.profile import Profile
 from playground.contracts import Spec
 from playground.review import BuilderOnlyLoop
@@ -36,6 +36,9 @@ class HermesFake:
         self.status = status
         self.served_model = "qwen3.6-35b-a3b"
         self.output_tokens = 4
+        self.error = None  # Hermes's own error text on a failed run
+        self.slow_status_reads = 0  # the next N run-status reads answer after the client's 250 ms timeout
+        self.status_reads = 0
         self.body = None
         self.started = threading.Event()
         self.server = None
@@ -62,16 +65,24 @@ class HermesFake:
                 if self.path == "/p/playground/v1/skills":
                     return self.respond({"data": [{"name": "playground-safety"}]})
                 if self.path == "/p/playground/v1/runs/run_1":
+                    owner.status_reads += 1
+                    if owner.slow_status_reads > 0:
+                        owner.slow_status_reads -= 1
+                        time.sleep(0.4)
                     state = owner.status
-                    return self.respond(
-                        {
-                            "run_id": "run_1",
-                            "status": state,
-                            "output": "page task response",
-                            "usage": {"output_tokens": owner.output_tokens},
-                            "runtime": {"provider": "custom", "model": owner.served_model},
-                        }
-                    )
+                    try:
+                        return self.respond(
+                            {
+                                "run_id": "run_1",
+                                "status": state,
+                                "output": "page task response",
+                                "usage": {"output_tokens": owner.output_tokens},
+                                "runtime": {"provider": "custom", "model": owner.served_model},
+                                **({"error": owner.error} if owner.error else {}),
+                            }
+                        )
+                    except OSError:  # the client gave up on a slow answer
+                        return
                 return self.respond({"error": "not found"}, 404)
 
             def do_POST(self):
@@ -356,3 +367,137 @@ def test_nightshift__submit_writes_private_toml_with_playground_priority(tenant_
     assert captured["command"][:3] == ["python3", "-m", "nightshift.submit"]
     assert captured["cwd"] == checkout
     assert not list(root.glob(".nightshift-*.toml"))
+
+
+def poll_until_done(client, request_id, seconds=5):
+    until = time.monotonic() + seconds
+    while time.monotonic() < until:
+        reply = client.poll(request_id)
+        if reply is not None:
+            return reply
+        time.sleep(0.01)
+    raise AssertionError("no reply")
+
+
+def start(hermes_fake, deadline_seconds=5):
+    activity = Activity()
+    activity.idle_sample(30)
+    client = gateway(hermes_fake, activity)
+    client.begin("night-task:1", "Build", 100, time.monotonic() + deadline_seconds)
+    return client
+
+
+def test_hermes_live__status_read_times_out_once__same_run_completes(hermes_fake):
+    """Catches: a healthy run reported failed because one status read missed the 250 ms timeout."""
+    hermes_fake.slow_status_reads = 1
+    client = start(hermes_fake)
+    assert poll_until_done(client, "night-task:1").text == "page task response"
+    assert hermes_fake.status_reads == 2  # the slow read, then one more read of the same run
+
+
+def test_hermes_live__two_status_timeouts_in_a_row__run_fails_with_the_timeout_recorded(hermes_fake):
+    """Catches: more than one extra read, and a failure that hides its TimeoutError cause."""
+    hermes_fake.slow_status_reads = 2
+    client = start(hermes_fake)
+    with pytest.raises(HermesRunFailed, match="Hermes run failed") as failed:
+        poll_until_done(client, "night-task:1")
+    assert hermes_fake.status_reads == 2
+    assert failed.value.evidence["cause_type"] == "TimeoutError"
+    assert failed.value.evidence["cause_message"] == "timed out"
+    assert failed.value.evidence["hermes_run_id"] == "run_1"
+    assert "status_read_retries" not in failed.value.evidence
+    assert "hermes_run_error" not in failed.value.evidence
+    assert isinstance(failed.value.__cause__, TimeoutError)
+
+
+def test_hermes_live__terminal_failed_status__keeps_hermes_error_and_is_not_retried(hermes_fake):
+    """Catches: Hermes's returned error discarded for the generic text, or a failed run read twice."""
+    hermes_fake.status = "failed"
+    hermes_fake.error = "model server returned 500: context too long"
+    client = start(hermes_fake)
+    with pytest.raises(HermesRunFailed, match="Hermes run failed") as failed:
+        poll_until_done(client, "night-task:1")
+    assert hermes_fake.status_reads == 1
+    evidence = failed.value.evidence
+    assert evidence["hermes_run_error"] == "model server returned 500: context too long"
+    assert evidence["hermes_run_status"] == "failed"
+    assert evidence["cause_type"] == "HermesRunError"
+    assert evidence["cause_message"] == "Hermes run did not complete"
+    assert "status_read_retries" not in evidence
+
+
+def test_hermes_live__completed_retry_after_deadline__is_rejected(hermes_fake, monkeypatch):
+    """Catches: a completed retry result being published after the request deadline."""
+    activity = Activity()
+    activity.idle_sample(30)
+    client = gateway(hermes_fake, activity)
+    from playground.pascal import gateway as gateway_module
+
+    clock_value = [time.monotonic()]
+
+    class FakeTime:
+        @staticmethod
+        def monotonic():
+            return clock_value[0]
+
+    monkeypatch.setattr(gateway_module, "time", FakeTime)
+    deadline = clock_value[0] + 0.35
+    payload = client.request_payload("Build", 100, "night-task:1")
+    original_exchange = client._exchange
+    reads, retry_timeouts = 0, []
+
+    def delayed_exchange(method, path, body=None, *, timeout=2.0, idempotency_key=None):
+        nonlocal reads
+        if method == "GET":
+            reads += 1
+            if reads == 1:
+                time.sleep(0.26)
+                clock_value[0] += 0.26
+                raise TimeoutError("simulated first status timeout")
+            retry_timeouts.append(timeout)
+            time.sleep(0.4)
+            clock_value[0] += 0.4
+            return {
+                "status": "completed",
+                "runtime": {"provider": payload["provider"], "model": payload["model"]},
+                "output": "late reply",
+                "usage": {"output_tokens": 1},
+            }
+        return original_exchange(method, path, body, timeout=timeout, idempotency_key=idempotency_key)
+
+    client._exchange = delayed_exchange
+    client.begin("night-task:1", "Build", 100, deadline)
+    with pytest.raises(HermesRunFailed) as failed:
+        poll_until_done(client, "night-task:1")
+    assert reads == 2
+    assert 0 < retry_timeouts[0] < 0.25
+    assert failed.value.evidence["cause_type"] == "TimeoutError"
+    assert "status_read_retries" not in failed.value.evidence
+
+
+def test_hermes_live__cancelled_after_a_timeout__is_not_retried(hermes_fake):
+    """Catches: the extra read still running after cancellation was requested."""
+    hermes_fake.slow_status_reads = 1
+    client = start(hermes_fake)
+    assert wait_until(lambda: hermes_fake.status_reads == 1)
+    client.pending["night-task:1"].cancel_requested.set()
+    pending = client.pending["night-task:1"]
+    assert wait_until(pending.finished.is_set)
+    assert hermes_fake.status_reads == 1
+    client.pending["night-task:1"].thread.join(1)
+
+
+def test_hermes_live__error_text_never_carries_the_api_key(hermes_fake):
+    hermes_fake.status = "failed"
+    hermes_fake.error = "upstream rejected Bearer fake-key"
+    client = start(hermes_fake)
+    with pytest.raises(HermesRunFailed) as failed:
+        poll_until_done(client, "night-task:1")
+    assert "fake-key" not in json.dumps(failed.value.evidence)
+
+
+def wait_until(condition, seconds=2):
+    until = time.monotonic() + seconds
+    while time.monotonic() < until and not condition():
+        time.sleep(0.01)
+    return condition()

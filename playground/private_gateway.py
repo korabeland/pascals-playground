@@ -15,10 +15,12 @@ import http.client
 import json
 import os
 import pwd
+import re
 import secrets
 import shutil
 import signal
 import socket
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -39,6 +41,9 @@ SKIPPED = ("__pycache__", ".git", "node_modules")
 READY_SECONDS = 60
 STOP_GRACE = 5
 MAX_SOCKET_PATH = 100  # AF_UNIX paths are limited to 104 bytes on macOS.
+RUN_STATUS_DB = "runs_idempotency.db"  # Hermes's durable run-status store, in its home
+EVIDENCE_LOG_BYTES = 262144  # newest part of the gateway log that is kept
+SECRET_NAME = re.compile(r"api[_-]?key|secret|password|authorization|credential|(^|_)token$", re.I)
 
 
 class PrivateGatewayError(RuntimeError):
@@ -214,6 +219,8 @@ class PrivateGateway:
         self.root = self.guard = self.pid = None
         self.code_sha256 = None
         self.last_event = {}
+        self.evidence_folder = None
+        self.evidence = None  # what the last stop() saved, or why it saved nothing
 
     def prepare(self):
         """Stage the code root and Hermes home in a new private folder. Starts nothing."""
@@ -345,6 +352,91 @@ class PrivateGateway:
             return ""
         return text.replace(self.api_key, "***")
 
+    def keep_evidence(self, folder):
+        """Before stop() deletes the private folder, copy the run status and log into `folder`."""
+        self.evidence_folder = Path(folder)
+
+    def _redact(self, text):
+        text = text.replace(self.api_key, "***")
+        text = re.sub(r"(?i)(bearer\s+)[^\s\"']+", r"\1***", text)
+        return re.sub(r"(?i)(API_SERVER_KEY\s*[=:]\s*)[^\s\"']+", r"\1***", text)
+
+    def _runs_export(self):
+        """This arm's run-status rows as plain data. Reads no credential and no request body."""
+        path = self.root / "hermes" / RUN_STATUS_DB
+        if not path.is_file():
+            raise FileNotFoundError("Hermes run-status database is missing")
+        rows = []
+        db = sqlite3.connect(path, timeout=2)
+        try:
+            for run_id, status_json, created, updated in db.execute(
+                "SELECT run_id, status_json, created_at, updated_at FROM run_idempotency ORDER BY created_at"
+            ):
+                try:
+                    status = json.loads(status_json)
+                    status_error = None
+                except ValueError:
+                    status = None
+                    status_error = "unreadable status JSON"
+                row = {"run_id": run_id, "created_at": created, "updated_at": updated, "status": status}
+                if status_error:
+                    row["status_error"] = status_error
+                rows.append(row)
+        finally:
+            db.close()
+
+        def clean(value):
+            if isinstance(value, dict):
+                return {
+                    str(k): "[redacted]" if SECRET_NAME.search(str(k)) else clean(v) for k, v in value.items()
+                }
+            if isinstance(value, list):
+                return [clean(v) for v in value]
+            if isinstance(value, str):
+                return self._redact(value)
+            return value
+
+        return clean(rows)
+
+    def _write_evidence(self, folder, name, data):
+        fd = os.open(folder / name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+
+    def _save_evidence(self):
+        """Best effort. Records the outcome in self.evidence; any failure is noted, never raised."""
+        if self.evidence_folder is None:
+            return
+        saved, errors = [], []
+        try:
+            folder = self.evidence_folder
+            folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+            os.chmod(folder, 0o700)
+            try:
+                runs = self._runs_export()
+                data = json.dumps(runs, indent=2, sort_keys=True, default=str).encode() + b"\n"
+                self._write_evidence(folder, "gateway-run-status.json", data)
+                saved.append("gateway-run-status.json")
+            except Exception as exc:
+                errors.append(f"run status: {type(exc).__name__}: {exc}")
+            try:
+                with open(self.root / "gateway.log", "rb") as log:
+                    text = log.read().decode(errors="replace")
+                encoded = self._redact(text).encode()
+                start = max(0, len(encoded) - EVIDENCE_LOG_BYTES)
+                while start < len(encoded) and encoded[start] & 0xC0 == 0x80:
+                    start += 1
+                redacted = encoded[start:]
+                self._write_evidence(folder, "gateway.log", redacted)
+                saved.append("gateway.log")
+            except Exception as exc:
+                errors.append(f"log: {type(exc).__name__}: {exc}")
+        except Exception as exc:
+            errors.append(f"{type(exc).__name__}: {exc}")
+        self.evidence = {"folder": str(self.evidence_folder), "saved": saved, "errors": errors}
+
     def stop(self):
         """Reap the tree, prove the port closed, delete the private folder. Idempotent.
 
@@ -374,6 +466,7 @@ class PrivateGateway:
         closed = port_closed(self.port)
         released = closed and not leftover
         if released:
+            self._save_evidence()  # only after release is proven; never blocks the removal below
             shutil.rmtree(self.root, ignore_errors=True)
             self.root = None
         return {"released": released, "reason": reason, "leftover": leftover, "port_closed": closed}

@@ -382,6 +382,7 @@ def run_arm(args, env, records):
                 **released[0],
                 "code_sha256": private.code_sha256,
                 "memory_mib_at_stop": memory,
+                **({"evidence": private.evidence} if getattr(private, "evidence", None) else {}),
             }
         return released[0]["released"] if released else True
 
@@ -410,6 +411,7 @@ def run_arm(args, env, records):
         activity = Activity()
         private = env.gateway(selected, args)
         gateway = HermesGateway(selected, activity, private.endpoint, private.api_key)
+
         spec = arm_spec(
             attempt_id=attempt_id,
             arm=args.arm,
@@ -443,6 +445,7 @@ def run_arm(args, env, records):
             **extra,
         )
     try:
+        private.keep_evidence(records.root / "pilot-gateway" / attempt_id)
         private.start()  # only an admitted arm gets a gateway
         summary["gateway"] = {"memory_mib_at_start": round(private.memory()[1], 1)}
     except Exception as exc:

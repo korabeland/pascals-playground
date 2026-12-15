@@ -46,9 +46,11 @@ capabilities, refuses any enabled toolset with tools, and requires exactly the
 4. `stop` tells the guard to reap the tree (SIGTERM, 5 seconds, then SIGKILL, and
    any descendant that left the process group), then checks that the port no
    longer accepts connections and that no process of the group remains, then
-   deletes the folder. The arm's summary records `gateway.released`, the reason,
-   the code hash and memory readings. If release is not proven, the arm exits
-   with status 1 even though its record closed.
+   deletes the folder, after copying the run status and log out of it (see
+   [A failed run keeps its evidence](#a-failed-run-keeps-its-evidence)). The
+   arm's summary records `gateway.released`, the reason, the code hash and
+   memory readings. If release is not proven, the arm exits with status 1 even
+   though its record closed.
 
 The guard runs in its own session, outside the arm's process group, so
 Nightshift's group kill on preemption does not take it down. This departs on
@@ -60,6 +62,49 @@ while a forked worker still holds the guard's pipe open, the guard sees the arm
 gone within a fraction of a second, reaps the gateway and removes the folder.
 The tests kill a real arm in each of those ways and then check that the port is
 closed, the gateway and guard processes are gone and the folder is deleted.
+
+An arm killed from outside, including by Nightshift or a hard lease, is cleaned
+up by the guard without exporting gateway evidence.
+
+## A failed run keeps its evidence
+
+The client reads a run's status with a 250 ms socket timeout. Hermes sets an
+agent up synchronously when a run starts, so a healthy run can be too busy to
+answer one read. A socket timeout on that read-only request is now read once
+more for the same run id. The retry timeout is at most 250 ms and can be
+shorter when less time remains. A second timeout, any non-completed terminal
+status, an expired request deadline or a requested cancellation still fails the
+run as before. Submission and stop calls are never retried, and no timeout
+value changed.
+
+Failure text stays `Hermes run failed`, and the outcome classification does not
+change. The attempt's `error` event now also carries, as extra evidence only:
+
+| Field | Meaning |
+| --- | --- |
+| `cause_type`, `cause_message` | the client's underlying exception, for example `TimeoutError` / `timed out` |
+| `hermes_run_status`, `hermes_run_error` | for a terminal Hermes failure, the status and error text Hermes returned, with this client's key removed |
+| `hermes_run_id` | the run the failure belongs to |
+
+Before `stop` deletes the private folder, and only after it has proven the port
+closed and no process left, it copies two files into
+`<records>/pilot-gateway/<attempt id>/` (folder mode 0700, files 0600):
+
+- `gateway-run-status.json`: the rows for this arm's runs from Hermes's own
+  `runs_idempotency.db` (run id, timestamps and the public status JSON). The
+  scope, idempotency key and fingerprint columns are not copied. Fields named
+  like a key, token, secret, password or credential are masked.
+- `gateway.log`: the newest 256 KiB of the gateway log, with the client's key
+  and any `Bearer` value or `API_SERVER_KEY` value masked.
+
+Nothing else is copied: not the profile's `.env`, not any config. A copy that
+fails is noted under `gateway.evidence.errors` in the arm's summary
+(`gateway.evidence.saved` lists what was kept) and never delays or skips the
+folder removal. A gateway whose release is not proven keeps its folder as
+before, with nothing copied. A missing status database is recorded as an export
+error, while an existing database with no rows is exported as an empty list.
+These fields are separate from the Nightshift
+admission stop reason, which this change does not touch.
 
 ## The daytime first-call check
 

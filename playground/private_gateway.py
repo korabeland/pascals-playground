@@ -422,13 +422,15 @@ class PrivateGateway:
             except Exception as exc:
                 errors.append(f"run status: {type(exc).__name__}: {exc}")
             try:
-                text = "\n".join(
-                    (self.root / path).read_bytes().decode(errors="replace")
-                    for path in (
-                        "hermes/logs/gateway.log",
-                        "hermes/profiles/playground/logs/gateway.log",
-                    )
+                paths = (
+                    self.root / "hermes/logs/gateway.log",
+                    self.root / "hermes/profiles/playground/logs/gateway.log",
                 )
+                text = "\n".join(
+                    path.read_bytes().decode(errors="replace") for path in paths if path.is_file()
+                )
+                if not text:
+                    raise FileNotFoundError("Hermes gateway logs are missing")
                 encoded = self._redact(text).encode()
                 start = max(0, len(encoded) - EVIDENCE_LOG_BYTES)
                 while start < len(encoded) and encoded[start] & 0xC0 == 0x80:

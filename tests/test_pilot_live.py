@@ -1183,6 +1183,7 @@ def test_request_timeout__observed_status_read_error_is_recorded(monkeypatch):
             client._read_status("run_1", pending, 1.2)
         except TimeoutError as exc:
             read_errors.append(exc)
+            raise TimeoutError("guard capabilities timed out")
 
     attempt = SimpleNamespace(
         services=SimpleNamespace(clock=SimpleNamespace(monotonic=lambda: next(times))),

@@ -106,22 +106,31 @@ class Attempt:
                     self.emit("error", evidence)
             raise Stop(reason)
 
+        def check_guard():
+            try:
+                self.guard.check()
+            except (OSError, TimeoutError):
+                if (
+                    reason == "request_timeout"
+                    and self.active_request is not None
+                    and isinstance(self.active_gateway, HermesGateway)
+                    and clock.monotonic() >= deadline
+                    and self.active_gateway.request_timeout_evidence(self.active_request) is not None
+                ):
+                    stop_for_deadline()
+                raise
+
         while True:
             if clock.monotonic() >= deadline:
                 stop_for_deadline()
-            self.guard.check()
+            check_guard()
             if clock.monotonic() >= deadline:
                 stop_for_deadline()
-            try:
-                value = poll()
-            except Exception:
-                if clock.monotonic() >= deadline:
-                    stop_for_deadline()
-                raise
+            value = poll()
             if clock.monotonic() >= deadline:
                 stop_for_deadline()
             # Check again after a reply; an instant reply never outruns priority.
-            self.guard.check()
+            check_guard()
             if value is not None:
                 return value
             clock.sleep(SAMPLE_SECONDS)

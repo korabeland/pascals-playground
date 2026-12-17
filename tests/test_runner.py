@@ -1139,6 +1139,7 @@ def test_swap_growth__resident_pilot_builder_stops_during_first_request(rig, mon
         effective_settings=(("seed", "resident-builder-seed"),),
         review=review,
     )
+
     class Clock:
         def __init__(self, start):
             self.start = start

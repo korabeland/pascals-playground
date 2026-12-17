@@ -1078,7 +1078,7 @@ def test_swap_growth__pilot_builder_load_exemption_ends_at_first_reply(admission
     reading = {
         "at": 10.0,
         "free_gib": 20.0,
-        "swap_gib": 4.2,
+        "swap_gib": 3.7,
         "own_gib": 1.0,
         "tool_gib": 0.0,
         "awake_seconds": 20000.0,
@@ -1102,3 +1102,38 @@ def test_swap_growth__pilot_builder_load_exemption_ends_at_first_reply(admission
     else:
         with pytest.raises(Stop, match="swap_growth"):
             call()
+
+
+def test_swap_growth__resident_pilot_builder_does_not_get_load_exemption():
+    from types import SimpleNamespace
+
+    from playground.gates import Guard, Stop
+    from playground.runner import _pilot_builder_load_exemption
+
+    class Swap:
+        def resident(self, model, *, until):
+            assert model == "builder"
+            assert until > 0
+            return True
+
+    allow_swap_growth = _pilot_builder_load_exemption(Swap(), "builder", True, 1)
+    reading = {
+        "at": 10.0,
+        "free_gib": 20.0,
+        "swap_gib": 3.7,
+        "own_gib": 1.0,
+        "tool_gib": 0.0,
+        "awake_seconds": 20000.0,
+        "mains": True,
+        "cause": "self",
+        "pressure": "normal",
+    }
+    with pytest.raises(Stop, match="swap_growth"):
+        Guard.validate_reading(
+            SimpleNamespace(limits=Limits()),
+            reading,
+            10.0,
+            allow_swap_growth=allow_swap_growth,
+            swaps=[(9.0, 3.1, "self")],
+            emit=lambda *_: None,
+        )

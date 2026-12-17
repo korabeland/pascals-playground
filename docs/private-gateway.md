@@ -77,6 +77,10 @@ status, an expired request deadline or a requested cancellation still fails the
 run as before. Submission and stop calls are never retried, and no timeout
 value changed.
 
+If the request deadline expires after a status-read timeout, the attempt keeps
+the first observed timeout as error evidence while retaining the
+`request_timeout` outcome.
+
 Failure text stays `Hermes run failed`, and the outcome classification does not
 change. The attempt's `error` event now also carries, as extra evidence only:
 
@@ -94,8 +98,11 @@ closed and no process left, it copies two files into
   `runs_idempotency.db` (run id, timestamps and the public status JSON). The
   scope, idempotency key and fingerprint columns are not copied. Fields named
   like a key, token, secret, password or credential are masked.
-- `gateway.log`: the newest 256 KiB of the gateway log, with the client's key
-  and any `Bearer` value or `API_SERVER_KEY` value masked.
+- `gateway.log`: the newest 256 KiB of Hermes's gateway log at
+  `hermes/logs/gateway.log`, with the client's key and any `Bearer` value or
+  `API_SERVER_KEY` value masked. The guard's console capture is kept separately
+  inside the temporary folder for startup diagnostics and is not exported as
+  the gateway log.
 
 Nothing else is copied: not the profile's `.env`, not any config. A copy that
 fails is noted under `gateway.evidence.errors` in the arm's summary

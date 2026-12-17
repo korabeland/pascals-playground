@@ -281,7 +281,7 @@ class PrivateGateway:
         command = [
             sys.executable, "-I", str(GUARD),
             "--lease", str(self.lease_seconds), "--grace", str(STOP_GRACE),
-            "--log", str(self.root / "gateway.log"), "--remove", str(self.root), "--",
+            "--log", str(self.root / "gateway-console.log"), "--remove", str(self.root), "--",
             "/usr/bin/sandbox-exec", "-f", str(self.root / "gateway.sb"),
             str(self.runtime.python), *self.runtime.command,
         ]  # fmt: skip
@@ -347,7 +347,7 @@ class PrivateGateway:
 
     def log_tail(self, size=1500):
         try:
-            text = (self.root / "gateway.log").read_text(errors="replace")[-size:]
+            text = (self.root / "gateway-console.log").read_text(errors="replace")[-size:]
         except OSError:
             return ""
         return text.replace(self.api_key, "***")
@@ -422,7 +422,7 @@ class PrivateGateway:
             except Exception as exc:
                 errors.append(f"run status: {type(exc).__name__}: {exc}")
             try:
-                with open(self.root / "gateway.log", "rb") as log:
+                with open(self.root / "hermes/logs/gateway.log", "rb") as log:
                     text = log.read().decode(errors="replace")
                 encoded = self._redact(text).encode()
                 start = max(0, len(encoded) - EVIDENCE_LOG_BYTES)

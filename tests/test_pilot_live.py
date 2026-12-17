@@ -36,11 +36,12 @@ from playground.model_swap import ModelSwap
 from playground.nightshift import OWNERS, ProtectedJob, ScheduleState
 from playground.pascal.activity import Activity, Monitor, PriorityHost
 from playground.pascal.builders import select_builder_profile
-from playground.pascal.gateway import HermesGateway
+from playground.pascal.gateway import HermesGateway, Pending
 from playground.pascal.profile import Profile
 from playground.pilot import ARM_SECONDS, JOB_CAP_MINUTES, Environment, arm_spec
 from playground.private_gateway import PrivateGatewayError
 from playground.records import Records
+from playground.runner import Attempt
 from playground.reviewer_ollama import OllamaReviewer
 from playground.transport import policy
 
@@ -75,7 +76,7 @@ class Lab:
         self.linger_reviewer = False
         self.reviewer_delay = 0
         self.unload_on_run_end = False
-        self.hold = None  # (seconds, pressure while held, pressure after): the first run answers late
+        self.hold = False  # hold the first run open under a fixed critical pressure reading
         self.run_error = None  # Hermes's own error text; every new run ends failed with it
         self.slow_status_reads = 0  # the next N run-status reads answer after the client's 250 ms timeout
 
@@ -200,18 +201,8 @@ def handler(lab, kind):
                     if lab.run_error:
                         lab.runs[run_id] = {"run_id": run_id, "status": "failed", "error": lab.run_error}
                     if lab.hold and len(lab.runs) == 1:
-                        seconds, during, after = lab.hold
-                        finished = dict(lab.runs[run_id])
                         lab.runs[run_id] = {"run_id": run_id, "status": "running"}
-                        PRESSURE.value = during
-
-                        def finish(run_id=run_id, finished=finished, after=after):
-                            with lab.lock:
-                                if lab.runs[run_id]["status"] == "running":
-                                    lab.runs[run_id] = finished
-                                    PRESSURE.value = after
-
-                        threading.Timer(seconds, finish).start()
+                        PRESSURE.value = 4
                     if lab.unload_on_run_end:
                         lab.resident.discard(payload["model"])
                 return self.send({"run_id": run_id, "status": "started"}, 202)
@@ -1169,6 +1160,45 @@ def test_pilot_arm__two_status_timeouts__failure_keeps_the_client_exception(lab,
     assert "hermes_run_error" not in error
 
 
+def test_request_timeout__observed_status_read_error_is_recorded(monkeypatch):
+    """Catches: request_timeout losing a status-read error observed before the retry deadline."""
+    selected = select_builder_profile(Profile(PROFILE), "dflash2-27b")
+    client = HermesGateway(selected, Activity(), "http://127.0.0.1:12345/p/playground", "fake-key")
+    pending = client.pending["request"] = Pending(run_id="run_1")
+    monkeypatch.setattr("playground.pascal.gateway.time.monotonic", lambda: 1.0)
+    reads = 0
+
+    def timed_out(*args, **kwargs):
+        nonlocal reads
+        reads += 1
+        raise TimeoutError("first status read timed out" if reads == 1 else "retry timed out")
+
+    client._exchange = timed_out
+    with pytest.raises(TimeoutError):
+        client._read_status("run_1", pending, 1.2)
+
+    events = []
+    attempt = SimpleNamespace(
+        services=SimpleNamespace(clock=SimpleNamespace(monotonic=lambda: 1)),
+        active_request="request",
+        active_gateway=client,
+        emit=lambda kind, data: events.append((kind, data)),
+    )
+    with pytest.raises(Stop) as stopped:
+        Attempt.wait(attempt, lambda: None, 0, "request_timeout")
+    assert stopped.value.reason == "request_timeout"
+    assert events == [
+        (
+            "error",
+            {
+                "type": "TimeoutError",
+                "message": "first status read timed out",
+                "hermes_run_id": "run_1",
+            },
+        )
+    ]
+
+
 def test_pilot_arm__terminal_failed_run__error_text_and_gateway_evidence_are_recorded(lab, inputs, capsys):
     """Catches: Hermes's returned error discarded, or the gateway's run list lost before cleanup."""
     lab.run_error = "model server returned 500: context too long"
@@ -1193,7 +1223,7 @@ def test_pilot_arm__terminal_failed_run__error_text_and_gateway_evidence_are_rec
 
 def test_pilot_arm__critical_pressure__stops(lab, inputs, capsys):
     """Catches: critical pressure being accepted."""
-    lab.hold = (4.0, 4, 1)
+    lab.hold = True
     code, summary, record = run_arm(lab, inputs, "solo", capsys)
     assert (record["outcome"]["status"], record["outcome"]["kind"]) == ("failed", "memory_pressure")
     assert not [e for e in record["log"] if e["kind"] == "reply"]

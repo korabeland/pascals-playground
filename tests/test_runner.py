@@ -228,6 +228,27 @@ def test_reply__preempted_owned_reply__is_logged_before_priority_stop(rig):
     assert events(record, "reply")[0]["request_id"] == "attempt-1:1"
 
 
+def test_registration_drain__early_refusal_with_closed_child_pipe__records_clean_abort(rig):
+    """Catches: EOF from the child during refusal escapes and replaces the abort record with a crash."""
+    from playground.runner import _drain_registration_pipe
+
+    class ClosedChildPipe:
+        def poll(self, _timeout):
+            return True
+
+        def recv(self):
+            raise EOFError
+
+    _drain_registration_pipe(ClosedChildPipe(), lambda _data: None)
+    record = rig(
+        actions=(Request("refused before reply"),),
+        modes=("stall",),
+        priority=((1, {"captain_active": True}),),
+    )
+    assert record["outcome"]["status"] == "operational_abort"
+    assert record["outcome"]["kind"] == "captain_activity"
+
+
 def test_reply__duplicate_owned_reply__is_logged_without_changing_rejection(rig):
     record = rig(
         actions=(Request("first"), Request("second")),

@@ -694,6 +694,25 @@ def _reviewer_supervisor_refusal(
     return None, None, None, True, memory_sampled_at
 
 
+def _drain_registration_pipe(parent, consume, timeout=0.25):
+    """Drain a late worker registration until EOF, a closed pipe, or its deadline."""
+    until = time.monotonic() + timeout
+    while time.monotonic() < until and parent.poll(0.025):
+        try:
+            kind, data = parent.recv()
+        except EOFError:
+            break
+        if kind != "event":
+            continue
+        consume(data)
+        try:
+            parent.send("durable")
+        except (BrokenPipeError, OSError):
+            break
+        if data[0] == "gateway_run":
+            break
+
+
 def run_attempt(spec: Spec, actions, services: Services, records: Records):
     """The calling process is the independent finalizer, never the model worker.
 
@@ -794,22 +813,12 @@ def run_attempt(spec: Spec, actions, services: Services, records: Records):
 
             def drain_run_registration():
                 """Record a just-created Hermes run so its stop is owned."""
-                until = time.monotonic() + 0.25
-                while time.monotonic() < until and parent.poll(0.025):
-                    try:
-                        kind, data = parent.recv()
-                    except EOFError:
-                        break
-                    if kind != "event":
-                        continue
+
+                def consume(data):
                     records.event(spec.attempt_id, *data)
                     register(data)
-                    try:
-                        parent.send("durable")
-                    except (BrokenPipeError, OSError):
-                        break
-                    if data[0] == "gateway_run":
-                        break
+
+                _drain_registration_pipe(parent, consume)
 
             while time.monotonic() < deadline:
                 if parent_guard:

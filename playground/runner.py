@@ -35,9 +35,10 @@ class Services:
 
 
 class Attempt:
-    def __init__(self, spec, records, services, emit, *, allow_swap_growth=False):
+    def __init__(self, spec, records, services, emit, *, builder_load_eligible):
         self.spec, self.records, self.services, self.emit = spec, records, services, emit
-        self.allow_swap_growth = allow_swap_growth
+        self.builder_load_eligible = builder_load_eligible
+        self.pilot_live = False
         self.lease = Lease()
         self.guard = Guard(
             spec, services.clock, services.host, services.gateway, emit, self.lease, services.reviewer
@@ -180,6 +181,9 @@ class Attempt:
             service.run_id_callback = lambda rid, run_id: self.emit(
                 "gateway_run", {"request_id": rid, "run_id": run_id}
             )
+        if self.pilot_live and role == "builder" and self.builder_load_eligible:
+            self.guard.allow_swap_growth = True
+            self.builder_load_eligible = False
         self.lease.admit(begin, lambda: service.cancel(request_id))
 
         def poll():
@@ -196,6 +200,7 @@ class Attempt:
                 if getattr(reply, "transport_complete", False):
                     data["transport_complete"] = True
                 self.guard.allow_swap_growth = False
+                self.builder_load_eligible = False
                 self.emit("reply", data)
             return reply
 
@@ -265,10 +270,9 @@ class Attempt:
         outcome, reason = "failed", "worker_crash"
         try:
             transport_policy = policy(services, spec)
-            self.guard.allow_warning_pressure = transport_policy["mode"] == "pilot-night-live"
-            self.guard.allow_swap_growth = (
-                transport_policy["mode"] == "pilot-night-live" and self.allow_swap_growth
-            )
+            self.pilot_live = transport_policy["mode"] == "pilot-night-live"
+            self.guard.allow_warning_pressure = self.pilot_live
+            self.guard.allow_swap_growth = False
             if hasattr(services.checker, "bind_emit"):
                 services.checker.bind_emit(self.emit)
             if hasattr(services.checker, "bind_guard"):
@@ -391,7 +395,7 @@ def _worker(
     records,
     services,
     actions,
-    allow_swap_growth,
+    builder_load_eligible,
 ):
     # The worker must not retain the supervisor's recovery lock after a crash.
     os.close(inherited_lock)
@@ -424,7 +428,7 @@ def _worker(
 
     try:
         outcome, reason = Attempt(
-            spec, records, services, emit, allow_swap_growth=allow_swap_growth
+            spec, records, services, emit, builder_load_eligible=builder_load_eligible
         ).run(actions)
         connection.send(("terminal", (outcome, reason, services.clock.now())))
     finally:
@@ -761,7 +765,7 @@ def run_attempt(spec: Spec, actions, services: Services, records: Records):
         parent_guard = ollama_reviewer or pilot_live
         hermes_runs = hermes_live or pilot_live
         monitored_transport = staged or hermes_live or ollama_reviewer or pilot_live
-        pilot_builder_loading = _pilot_builder_load_exemption(
+        pilot_builder_eligible = _pilot_builder_load_exemption(
             services.swap,
             spec.models[0][0],
             pilot_live,
@@ -782,7 +786,7 @@ def run_attempt(spec: Spec, actions, services: Services, records: Records):
                 records,
                 services,
                 actions if hasattr(actions, "drive") else tuple(actions),
-                pilot_builder_loading,
+                pilot_builder_eligible,
             ),
         )
         ready = False
@@ -797,6 +801,7 @@ def run_attempt(spec: Spec, actions, services: Services, records: Records):
         memory_sampled_at = time.monotonic()
         swap_history = []
         parent_admission = True
+        pilot_builder_loading = False
         try:
             if staged:
                 # Construct before fork, start the monitor only after fork.
@@ -897,8 +902,17 @@ def run_attempt(spec: Spec, actions, services: Services, records: Records):
                         parent.send("continue")
                     elif kind == "event":
                         event_kind, event_data = data[:2]
+                        if (
+                            pilot_live
+                            and event_kind == "request"
+                            and event_data.get("role") == "builder"
+                            and pilot_builder_eligible
+                        ):
+                            pilot_builder_loading = True
+                            pilot_builder_eligible = False
                         if pilot_live and event_kind == "reply":
                             pilot_builder_loading = False
+                            pilot_builder_eligible = False
                         if parent_guard and event_kind == "memory" and not Guard.valid_reading(event_data):
                             records.event(spec.attempt_id, "error", {"type": "InvalidReading"})
                             parent.send("durable")

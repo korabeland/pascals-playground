@@ -1104,36 +1104,136 @@ def test_swap_growth__pilot_builder_load_exemption_ends_at_first_reply(admission
             call()
 
 
-def test_swap_growth__resident_pilot_builder_does_not_get_load_exemption():
-    from types import SimpleNamespace
+def test_swap_growth__resident_pilot_builder_stops_during_first_request(rig, monkeypatch):
+    from datetime import datetime, timedelta
+    import time
 
-    from playground.gates import Guard, Stop
-    from playground.runner import _pilot_builder_load_exemption
+    from playground.contracts import Review, Spec
+    from playground.fakes import FakeChecker, FakeGateway, FakeHost, FakeTools
+    from playground.gates import EASTERN
+    from playground.runner import Services, run_attempt
+
+    now = datetime(2026, 11, 5, 3, tzinfo=EASTERN)
+    limits = Limits(requests=1, elapsed_seconds=60, request_seconds=30)
+    review = Review(
+        "single",
+        builder_requests=1,
+        reviewer_requests=0,
+        comparison_reviewer_models=(("reviewer", "reviewer-digest"),),
+        comparison_reviewer_profile_hash="reviewer-profile",
+        repair_rounds=0,
+    )
+    spec = Spec(
+        "resident-builder",
+        "night",
+        0,
+        "fixture",
+        "brief",
+        "profile",
+        "profile-hash",
+        (("builder", "builder-digest"),),
+        now,
+        now + timedelta(hours=3),
+        limits,
+        admission_reference="fixture-admission",
+        effective_settings=(("seed", "resident-builder-seed"),),
+        review=review,
+    )
+    class Clock:
+        def __init__(self, start):
+            self.start = start
+            self.origin = time.monotonic()
+
+        def now(self):
+            return self.start + timedelta(seconds=time.monotonic() - self.origin)
+
+        def monotonic(self):
+            return time.monotonic()
+
+        def sleep(self, seconds):
+            time.sleep(seconds)
+
+    clock = Clock(now)
+    host = FakeHost(
+        clock,
+        memory_changes=((clock.monotonic() + 2.1, {"swap_gib": 0.6}),),
+    )
 
     class Swap:
         def resident(self, model, *, until):
             assert model == "builder"
-            assert until > 0
             return True
 
-    allow_swap_growth = _pilot_builder_load_exemption(Swap(), "builder", True, 1)
-    reading = {
-        "at": 10.0,
-        "free_gib": 20.0,
-        "swap_gib": 3.7,
-        "own_gib": 1.0,
-        "tool_gib": 0.0,
-        "awake_seconds": 20000.0,
-        "mains": True,
-        "cause": "self",
-        "pressure": "normal",
-    }
-    with pytest.raises(Stop, match="swap_growth"):
-        Guard.validate_reading(
-            SimpleNamespace(limits=Limits()),
-            reading,
-            10.0,
-            allow_swap_growth=allow_swap_growth,
-            swaps=[(9.0, 3.1, "self")],
-            emit=lambda *_: None,
-        )
+        def ensure_reviewer_absent(self, budget):
+            clock.sleep(1)
+            return {"reviewer_unload_seconds": 1}
+
+    class Activity:
+        def state(self, _now):
+            return True, False, -1
+
+    class Monitor:
+        activity = Activity()
+
+        def start(self):
+            pass
+
+        def close(self):
+            pass
+
+    class Driver:
+        def drive(self, attempt):
+            attempt.request(Request("pending builder request"))
+            return "failed", "test_complete"
+
+    class Control:
+        def __init__(self, _gateway):
+            self.request_ids = []
+
+        def register(self, request_id, role="builder"):
+            self.request_ids.append(request_id)
+
+        def register_run(self, _request_id, _run_id):
+            pass
+
+        def review_swap(self, _entry):
+            pass
+
+        def completed(self, _request_id, _reply):
+            pass
+
+        def cancel(self):
+            pass
+
+        def finish(self, *, local_complete, started, signal_known):
+            return {
+                "request_ids": self.request_ids,
+                "local_complete": local_complete,
+                "upstream_released": True,
+                "seconds": 0,
+                "signal_time_known": signal_known,
+                "target_met": local_complete,
+            }
+
+    import playground.runner as runner
+
+    monkeypatch.setattr(
+        runner,
+        "policy",
+        lambda *_: {"mode": "pilot-night-live", "builder_peak_gib": 2},
+    )
+    monkeypatch.setattr(runner, "PilotControl", Control)
+    services = Services(
+        clock,
+        host,
+        FakeGateway(clock, spec.profile_hash, spec.models, ("stall",)),
+        FakeTools(clock),
+        FakeChecker(),
+        activity_monitor=Monitor(),
+        swap=Swap(),
+    )
+    record = run_attempt(spec, Driver(), services, rig.store)
+
+    assert record["outcome"]["kind"] == "swap_growth"
+    assert record["outcome"]["status"] == "failed"
+    assert len(events(record, "request")) == 1

@@ -193,6 +193,15 @@ def test_full_arm__reviewer_note__builder_fixes_and_checker_alone_passes(review_
     assert record["review"]["stop"] == {"round": 2, "reason": "checker_pass"}
 
 
+def test_composed_builder_brief__makes_input_response_visibly_large(review_rig):
+    record = review_rig(arm="solo")
+    first_prompt = prompts(record, "builder")[0]
+    assert (
+        "Make the response to input easy to see. An input must visibly change a large part of the scene, "
+        "not just a small corner of it."
+    ) in first_prompt
+
+
 def test_solo_arm__checker_failures_go_straight_to_builder__no_reviewer(review_rig):
     """Catches: a solo baseline that secretly consults a reviewer."""
 

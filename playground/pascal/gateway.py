@@ -445,15 +445,22 @@ class HermesGateway:
         extra read; a second timeout, or any other error, fails as before.
         """
         path = "/v1/runs/" + quote(run_id, safe="")
+
+        def read(timeout):
+            try:
+                return self._exchange("GET", path, timeout=timeout)
+            except Exception as exc:
+                if pending.status_read_error is None:
+                    pending.status_read_error = exc
+                raise
+
         try:
-            return self._exchange("GET", path, timeout=0.25)
-        except TimeoutError as exc:
-            if pending.status_read_error is None:
-                pending.status_read_error = exc
+            return read(0.25)
+        except TimeoutError:
             remaining = deadline - time.monotonic()
             if remaining <= 0 or pending.cancel_requested.is_set():
                 raise
-        return self._exchange("GET", path, timeout=min(0.25, remaining))
+        return read(min(0.25, remaining))
 
     def _detail_text(self, value):
         """Text for a record, with this client's key removed."""

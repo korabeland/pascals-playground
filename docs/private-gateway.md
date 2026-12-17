@@ -98,11 +98,12 @@ closed and no process left, it copies two files into
   `runs_idempotency.db` (run id, timestamps and the public status JSON). The
   scope, idempotency key and fingerprint columns are not copied. Fields named
   like a key, token, secret, password or credential are masked.
-- `gateway.log`: the newest 256 KiB of Hermes's gateway log at
-  `hermes/logs/gateway.log`, with the client's key and any `Bearer` value or
-  `API_SERVER_KEY` value masked. The guard's console capture is kept separately
-  inside the temporary folder for startup diagnostics and is not exported as
-  the gateway log.
+- `gateway.log`: the newest 256 KiB combined from Hermes's gateway log at
+  `hermes/logs/gateway.log` and the Playground profile log at
+  `hermes/profiles/playground/logs/gateway.log`. The client's key and any
+  `Bearer` value or `API_SERVER_KEY` value are masked. The guard's console
+  capture is kept separately inside the temporary folder for startup
+  diagnostics and is not exported as the gateway log.
 
 Nothing else is copied: not the profile's `.env`, not any config. A copy that
 fails is noted under `gateway.evidence.errors` in the arm's summary

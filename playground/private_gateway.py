@@ -422,8 +422,13 @@ class PrivateGateway:
             except Exception as exc:
                 errors.append(f"run status: {type(exc).__name__}: {exc}")
             try:
-                with open(self.root / "hermes/logs/gateway.log", "rb") as log:
-                    text = log.read().decode(errors="replace")
+                text = "\n".join(
+                    (self.root / path).read_bytes().decode(errors="replace")
+                    for path in (
+                        "hermes/logs/gateway.log",
+                        "hermes/profiles/playground/logs/gateway.log",
+                    )
+                )
                 encoded = self._redact(text).encode()
                 start = max(0, len(encoded) - EVIDENCE_LOG_BYTES)
                 while start < len(encoded) and encoded[start] & 0xC0 == 0x80:

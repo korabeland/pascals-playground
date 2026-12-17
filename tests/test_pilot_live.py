@@ -1161,7 +1161,7 @@ def test_pilot_arm__two_status_timeouts__failure_keeps_the_client_exception(lab,
 
 
 def test_request_timeout__observed_status_read_error_is_recorded(monkeypatch):
-    """Catches: request_timeout losing a status-read error observed before the retry deadline."""
+    """Catches: a status-read error lost when a guard check crosses the request deadline."""
     selected = select_builder_profile(Profile(PROFILE), "dflash2-27b")
     client = HermesGateway(selected, Activity(), "http://127.0.0.1:12345/p/playground", "fake-key")
     pending = client.pending["request"] = Pending(run_id="run_1")
@@ -1174,19 +1174,27 @@ def test_request_timeout__observed_status_read_error_is_recorded(monkeypatch):
         raise TimeoutError("first status read timed out" if reads == 1 else "retry timed out")
 
     client._exchange = timed_out
-    with pytest.raises(TimeoutError):
-        client._read_status("run_1", pending, 1.2)
-
     events = []
+    times = iter((1.0, 1.3))
+    read_errors = []
+
+    def guard_check():
+        try:
+            client._read_status("run_1", pending, 1.2)
+        except TimeoutError as exc:
+            read_errors.append(exc)
+
     attempt = SimpleNamespace(
-        services=SimpleNamespace(clock=SimpleNamespace(monotonic=lambda: 1)),
+        services=SimpleNamespace(clock=SimpleNamespace(monotonic=lambda: next(times))),
+        guard=SimpleNamespace(check=guard_check),
         active_request="request",
         active_gateway=client,
         emit=lambda kind, data: events.append((kind, data)),
     )
     with pytest.raises(Stop) as stopped:
-        Attempt.wait(attempt, lambda: None, 0, "request_timeout")
+        Attempt.wait(attempt, lambda: pytest.fail("expired request was polled"), 1.2, "request_timeout")
     assert stopped.value.reason == "request_timeout"
+    assert len(read_errors) == 1
     assert events == [
         (
             "error",

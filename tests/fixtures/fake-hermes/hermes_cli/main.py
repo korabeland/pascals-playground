@@ -23,7 +23,9 @@ for path in (
 if options.get("startup_exit"):
     sys.exit(options["startup_exit"])
 log_path = home / "logs/gateway.log"
-log_path.parent.mkdir(parents=True, exist_ok=True)
+profile_log_path = profile / "logs/gateway.log"
+for path in (log_path, profile_log_path):
+    path.parent.mkdir(parents=True, exist_ok=True)
 log_path.write_text("INFO api_server: listener started\n")
 port = int(os.environ["API_SERVER_PORT"])
 # Like Hermes's durable run-status store: only run ids and public status, never a request body or a key.
@@ -80,6 +82,8 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/v1/skills":
             return self.send({"data": [{"name": "playground-safety"}]})
         if method == "POST" and path == "/v1/runs":
+            with profile_log_path.open("a") as log:
+                log.write("INFO run run_1 started\n")
             model_url = json.loads((profile / "config.yaml").read_text())["model"]["base_url"]
             urllib.request.urlopen(
                 urllib.request.Request(model_url + "/chat/completions", b"{}"), timeout=5

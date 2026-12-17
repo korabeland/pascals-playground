@@ -411,6 +411,7 @@ def test_stop__keeps_run_status_and_log_before_the_folder_is_deleted(
     assert sorted(p.name for p in saved.iterdir()) == ["gateway-run-status.json", "gateway.log"]
     exported_log = (saved / "gateway.log").read_text()
     assert "INFO api_server: listener started" in exported_log
+    assert "INFO run run_1 started" in exported_log
     assert "Bearer ***" in exported_log
 
 

@@ -409,7 +409,10 @@ def test_stop__keeps_run_status_and_log_before_the_folder_is_deleted(
         text = path.read_text()
         assert gateway.api_key not in text and "scope-" not in text and "API_SERVER_KEY" not in text
     assert sorted(p.name for p in saved.iterdir()) == ["gateway-run-status.json", "gateway.log"]
-    assert "Bearer ***" in (saved / "gateway.log").read_text()
+    exported_log = (saved / "gateway.log").read_text()
+    assert "INFO api_server: listener started" in exported_log
+    assert "INFO run run_1 started" in exported_log
+    assert "Bearer ***" in exported_log
 
 
 def test_stop__all_runs_and_a_bounded_log_are_kept(checkout, selected, stub, gateways, tmp_path, monkeypatch):

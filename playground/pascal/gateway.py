@@ -454,13 +454,8 @@ class HermesGateway:
 
     def _detail_text(self, value):
         """Text for a record, with this client's key removed."""
-        if value is None:
-            return None
         if not isinstance(value, str):
-            try:
-                value = json.dumps(value, sort_keys=True, default=str)
-            except (TypeError, ValueError):
-                value = repr(value)
+            return None
         return value.replace(self.api_key, "***")
 
     def _evidence(self, pending):

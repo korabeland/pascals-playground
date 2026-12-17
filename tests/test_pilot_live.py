@@ -75,7 +75,7 @@ class Lab:
         self.linger_reviewer = False
         self.reviewer_delay = 0
         self.unload_on_run_end = False
-        self.hold = None  # (seconds, pressure while held, pressure after): the first run answers late
+        self.hold = False  # hold the first run open under a fixed critical pressure reading
         self.run_error = None  # Hermes's own error text; every new run ends failed with it
         self.slow_status_reads = 0  # the next N run-status reads answer after the client's 250 ms timeout
 
@@ -200,18 +200,8 @@ def handler(lab, kind):
                     if lab.run_error:
                         lab.runs[run_id] = {"run_id": run_id, "status": "failed", "error": lab.run_error}
                     if lab.hold and len(lab.runs) == 1:
-                        seconds, during, after = lab.hold
-                        finished = dict(lab.runs[run_id])
                         lab.runs[run_id] = {"run_id": run_id, "status": "running"}
-                        PRESSURE.value = during
-
-                        def finish(run_id=run_id, finished=finished, after=after):
-                            with lab.lock:
-                                if lab.runs[run_id]["status"] == "running":
-                                    lab.runs[run_id] = finished
-                                    PRESSURE.value = after
-
-                        threading.Timer(seconds, finish).start()
+                        PRESSURE.value = 4
                     if lab.unload_on_run_end:
                         lab.resident.discard(payload["model"])
                 return self.send({"run_id": run_id, "status": "started"}, 202)
@@ -1193,7 +1183,7 @@ def test_pilot_arm__terminal_failed_run__error_text_and_gateway_evidence_are_rec
 
 def test_pilot_arm__critical_pressure__stops(lab, inputs, capsys):
     """Catches: critical pressure being accepted."""
-    lab.hold = (4.0, 4, 1)
+    lab.hold = True
     code, summary, record = run_arm(lab, inputs, "solo", capsys)
     assert (record["outcome"]["status"], record["outcome"]["kind"]) == ("failed", "memory_pressure")
     assert not [e for e in record["log"] if e["kind"] == "reply"]

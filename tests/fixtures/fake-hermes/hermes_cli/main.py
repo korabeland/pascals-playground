@@ -22,6 +22,11 @@ for path in (
     options.update(json.loads(path.read_text()) if path.exists() else {})
 if options.get("startup_exit"):
     sys.exit(options["startup_exit"])
+log_path = home / "logs/gateway.log"
+profile_log_path = profile / "logs/gateway.log"
+for path in (log_path, profile_log_path):
+    path.parent.mkdir(parents=True, exist_ok=True)
+log_path.write_text("INFO api_server: listener started\n")
 port = int(os.environ["API_SERVER_PORT"])
 # Like Hermes's durable run-status store: only run ids and public status, never a request body or a key.
 runs_db = sqlite3.connect(home / "runs_idempotency.db", check_same_thread=False)
@@ -32,14 +37,15 @@ runs_db.execute(
     " created_at REAL NOT NULL, updated_at REAL NOT NULL, PRIMARY KEY (scope, idempotency_key))"
 )
 if options.get("log_lines"):
-    print(
-        "request header Authorization: Bearer "
-        + key
-        + "x" * options["log_lines"]
-        + " "
-        + "é" * options["log_lines"],
-        flush=True,
-    )
+    with log_path.open("a") as log:
+        log.write(
+            "request header Authorization: Bearer "
+            + key
+            + "x" * options["log_lines"]
+            + " "
+            + "é" * options["log_lines"]
+            + "\n"
+        )
 (home / "seen.json").write_text(
     json.dumps(
         {"env": dict(os.environ), "argv": sys.argv, "code_root_has_env": (code_root / ".env").exists()}
@@ -76,6 +82,8 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/v1/skills":
             return self.send({"data": [{"name": "playground-safety"}]})
         if method == "POST" and path == "/v1/runs":
+            with profile_log_path.open("a") as log:
+                log.write("INFO run run_1 started\n")
             model_url = json.loads((profile / "config.yaml").read_text())["model"]["base_url"]
             urllib.request.urlopen(
                 urllib.request.Request(model_url + "/chat/completions", b"{}"), timeout=5

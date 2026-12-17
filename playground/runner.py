@@ -35,8 +35,10 @@ class Services:
 
 
 class Attempt:
-    def __init__(self, spec, records, services, emit):
+    def __init__(self, spec, records, services, emit, *, builder_load_eligible):
         self.spec, self.records, self.services, self.emit = spec, records, services, emit
+        self.builder_load_eligible = builder_load_eligible
+        self.pilot_live = False
         self.lease = Lease()
         self.guard = Guard(
             spec, services.clock, services.host, services.gateway, emit, self.lease, services.reviewer
@@ -179,6 +181,9 @@ class Attempt:
             service.run_id_callback = lambda rid, run_id: self.emit(
                 "gateway_run", {"request_id": rid, "run_id": run_id}
             )
+        if self.pilot_live and role == "builder" and self.builder_load_eligible:
+            self.guard.allow_swap_growth = True
+            self.builder_load_eligible = False
         self.lease.admit(begin, lambda: service.cancel(request_id))
 
         def poll():
@@ -194,6 +199,8 @@ class Attempt:
                     data["problem"] = reply.problem
                 if getattr(reply, "transport_complete", False):
                     data["transport_complete"] = True
+                self.guard.allow_swap_growth = False
+                self.builder_load_eligible = False
                 self.emit("reply", data)
             return reply
 
@@ -263,7 +270,9 @@ class Attempt:
         outcome, reason = "failed", "worker_crash"
         try:
             transport_policy = policy(services, spec)
-            self.guard.allow_warning_pressure = transport_policy["mode"] == "pilot-night-live"
+            self.pilot_live = transport_policy["mode"] == "pilot-night-live"
+            self.guard.allow_warning_pressure = self.pilot_live
+            self.guard.allow_swap_growth = False
             if hasattr(services.checker, "bind_emit"):
                 services.checker.bind_emit(self.emit)
             if hasattr(services.checker, "bind_guard"):
@@ -377,7 +386,17 @@ class Attempt:
         return outcome, reason
 
 
-def _worker(connection, inherited_lock, inherited_parent, supervisor_pid, spec, records, services, actions):
+def _worker(
+    connection,
+    inherited_lock,
+    inherited_parent,
+    supervisor_pid,
+    spec,
+    records,
+    services,
+    actions,
+    builder_load_eligible,
+):
     # The worker must not retain the supervisor's recovery lock after a crash.
     os.close(inherited_lock)
     os.close(inherited_parent)
@@ -408,7 +427,9 @@ def _worker(connection, inherited_lock, inherited_parent, supervisor_pid, spec, 
             connection.recv()  # Durable commit precedes the associated service action.
 
     try:
-        outcome, reason = Attempt(spec, records, services, emit).run(actions)
+        outcome, reason = Attempt(
+            spec, records, services, emit, builder_load_eligible=builder_load_eligible
+        ).run(actions)
         connection.send(("terminal", (outcome, reason, services.clock.now())))
     finally:
         if services.activity_monitor is not None and os.getppid() != supervisor_pid:
@@ -615,6 +636,7 @@ def _reviewer_supervisor_refusal(
     emit_invalid_memory,
     *,
     allow_warning=False,
+    allow_swap_growth=False,
 ):
     """Keep safety checks live while the owned worker waits in blocking HTTP."""
     mono = services.clock.monotonic()
@@ -678,6 +700,7 @@ def _reviewer_supervisor_refusal(
                 mono,
                 admission=admission,
                 allow_warning=allow_warning,
+                allow_swap_growth=allow_swap_growth,
                 swaps=swap_history,
                 emit=emit_memory,
             )
@@ -688,6 +711,34 @@ def _reviewer_supervisor_refusal(
             return stop.outcome, stop.reason, mono, signal_known, mono
         memory_sampled_at = mono
     return None, None, None, True, memory_sampled_at
+
+
+def _drain_registration_pipe(parent, consume):
+    """Drain a late worker registration until EOF, a closed pipe, or its deadline."""
+    until = time.monotonic() + 0.25
+    while time.monotonic() < until and parent.poll(0.025):
+        try:
+            kind, data = parent.recv()
+        except EOFError:
+            break
+        if kind != "event":
+            continue
+        consume(data)
+        try:
+            parent.send("durable")
+        except (EOFError, BrokenPipeError, ConnectionResetError):
+            break
+        if data[0] == "gateway_run":
+            break
+
+
+def _pilot_builder_load_exemption(swap, builder, pilot_live, until):
+    if not pilot_live:
+        return False
+    try:
+        return swap.resident(builder, until=until) is False
+    except Exception:
+        return False
 
 
 def run_attempt(spec: Spec, actions, services: Services, records: Records):
@@ -714,6 +765,12 @@ def run_attempt(spec: Spec, actions, services: Services, records: Records):
         parent_guard = ollama_reviewer or pilot_live
         hermes_runs = hermes_live or pilot_live
         monitored_transport = staged or hermes_live or ollama_reviewer or pilot_live
+        pilot_builder_eligible = _pilot_builder_load_exemption(
+            services.swap,
+            spec.models[0][0],
+            pilot_live,
+            time.monotonic() + spec.limits.elapsed_seconds,
+        )
         control = None
         sampler = None
         ctx = multiprocessing.get_context("fork")
@@ -729,6 +786,7 @@ def run_attempt(spec: Spec, actions, services: Services, records: Records):
                 records,
                 services,
                 actions if hasattr(actions, "drive") else tuple(actions),
+                pilot_builder_eligible,
             ),
         )
         ready = False
@@ -743,6 +801,7 @@ def run_attempt(spec: Spec, actions, services: Services, records: Records):
         memory_sampled_at = time.monotonic()
         swap_history = []
         parent_admission = True
+        pilot_builder_loading = False
         try:
             if staged:
                 # Construct before fork, start the monitor only after fork.
@@ -789,16 +848,12 @@ def run_attempt(spec: Spec, actions, services: Services, records: Records):
 
             def drain_run_registration():
                 """Record a just-created Hermes run so its stop is owned."""
-                until = time.monotonic() + 0.25
-                while time.monotonic() < until and parent.poll(0.025):
-                    kind, data = parent.recv()
-                    if kind != "event":
-                        continue
+
+                def consume(data):
                     records.event(spec.attempt_id, *data)
                     register(data)
-                    parent.send("durable")
-                    if data[0] == "gateway_run":
-                        break
+
+                _drain_registration_pipe(parent, consume)
 
             while time.monotonic() < deadline:
                 if parent_guard:
@@ -812,6 +867,7 @@ def run_attempt(spec: Spec, actions, services: Services, records: Records):
                         lambda kind, reading: records.event(spec.attempt_id, kind, reading),
                         lambda: records.event(spec.attempt_id, "error", {"type": "InvalidReading"}),
                         allow_warning=pilot_live,
+                        allow_swap_growth=pilot_builder_loading,
                     )
                     outcome, reason, signal_at, signal_known, memory_sampled_at = refusal
                     if reason is not None:
@@ -846,6 +902,17 @@ def run_attempt(spec: Spec, actions, services: Services, records: Records):
                         parent.send("continue")
                     elif kind == "event":
                         event_kind, event_data = data[:2]
+                        if (
+                            pilot_live
+                            and event_kind == "request"
+                            and event_data.get("role") == "builder"
+                            and pilot_builder_eligible
+                        ):
+                            pilot_builder_loading = True
+                            pilot_builder_eligible = False
+                        if pilot_live and event_kind == "reply":
+                            pilot_builder_loading = False
+                            pilot_builder_eligible = False
                         if parent_guard and event_kind == "memory" and not Guard.valid_reading(event_data):
                             records.event(spec.attempt_id, "error", {"type": "InvalidReading"})
                             parent.send("durable")
@@ -872,6 +939,7 @@ def run_attempt(spec: Spec, actions, services: Services, records: Records):
                                     time.monotonic(),
                                     admission=parent_admission,
                                     allow_warning=pilot_live,
+                                    allow_swap_growth=pilot_builder_loading,
                                     swaps=swap_history,
                                     emit=lambda *_: None,
                                 )

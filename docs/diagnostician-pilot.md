@@ -4,8 +4,10 @@ The pilot asks one question: does a 9B model's short diagnosis help the 27B
 builder repair a page whose first draft failed the checker? It is untrained:
 no adapter is built or loaded. It runs on the [P4R review loop](review-p4r.md)
 and the [P5 Hermes builder route](p5-live.md), as rung 0 night work that is
-never scored against the rung ladder. Nothing here has been run against a live
-Hermes, Ollama, model, browser or Nightshift queue.
+never scored against the rung ladder. A 2026-12-15 live rehearsal exercised the
+`full` and `single` arms, but neither completed: `full` crashed during an early
+refusal, and `single` stopped on swap growth during its first builder load. The
+runner changes address both failures; a live rerun remains pending.
 
 ## Arms
 
@@ -90,6 +92,10 @@ priority reading runs Nightshift's readers, which can take longer than the
 supervisor's 0.1-second observation limit. So for pilot attempts a parent
 thread keeps the newest priority and memory readings. The guard still refuses
 any reading older than five seconds, and a failed read leaves no reading.
+
+During a live pilot's first builder request, the runner permits swap growth if
+the builder was absent when the attempt started. The exception ends at the
+first reply. Admission checks and later swap-growth checks remain active.
 
 ## Queueing the jobs
 

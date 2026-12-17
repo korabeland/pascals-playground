@@ -43,7 +43,6 @@ class Pending:
     thread: object = None
     control: object = None
     run_id: str | None = None
-    status_read_error: Exception | None = None
 
 
 class Gateway:
@@ -445,39 +444,19 @@ class HermesGateway:
         extra read; a second timeout, or any other error, fails as before.
         """
         path = "/v1/runs/" + quote(run_id, safe="")
-
-        def read(timeout):
-            try:
-                return self._exchange("GET", path, timeout=timeout)
-            except Exception as exc:
-                if pending.status_read_error is None:
-                    pending.status_read_error = exc
-                raise
-
         try:
-            return read(0.25)
+            return self._exchange("GET", path, timeout=0.25)
         except TimeoutError:
             remaining = deadline - time.monotonic()
             if remaining <= 0 or pending.cancel_requested.is_set():
                 raise
-        return read(min(0.25, remaining))
+        return self._exchange("GET", path, timeout=min(0.25, remaining))
 
     def _detail_text(self, value):
         """Text for a record, with this client's key removed."""
         if not isinstance(value, str):
             return None
         return value.replace(self.api_key, "***")
-
-    def request_timeout_evidence(self, request_id):
-        """The first status-read error observed for a request that reached its deadline."""
-        pending = self.pending.get(request_id)
-        error = pending.status_read_error if pending is not None else None
-        if error is None:
-            return None
-        evidence = {"type": type(error).__name__, "message": self._detail_text(str(error))}
-        if pending.run_id:
-            evidence["hermes_run_id"] = pending.run_id
-        return evidence
 
     def _evidence(self, pending):
         """What the record keeps about a failed run, beyond the generic failure text."""

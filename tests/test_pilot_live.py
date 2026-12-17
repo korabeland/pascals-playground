@@ -36,12 +36,11 @@ from playground.model_swap import ModelSwap
 from playground.nightshift import OWNERS, ProtectedJob, ScheduleState
 from playground.pascal.activity import Activity, Monitor, PriorityHost
 from playground.pascal.builders import select_builder_profile
-from playground.pascal.gateway import HermesGateway, Pending
+from playground.pascal.gateway import HermesGateway
 from playground.pascal.profile import Profile
 from playground.pilot import ARM_SECONDS, JOB_CAP_MINUTES, Environment, arm_spec
 from playground.private_gateway import PrivateGatewayError
 from playground.records import Records
-from playground.runner import Attempt
 from playground.reviewer_ollama import OllamaReviewer
 from playground.transport import policy
 
@@ -1158,54 +1157,6 @@ def test_pilot_arm__two_status_timeouts__failure_keeps_the_client_exception(lab,
     assert error["cause_type"] == "TimeoutError" and error["cause_message"] == "timed out"
     assert error["hermes_run_id"] == "run_1" and "status_read_retries" not in error
     assert "hermes_run_error" not in error
-
-
-def test_request_timeout__observed_status_read_error_is_recorded(monkeypatch):
-    """Catches: a status-read error lost when a guard check crosses the request deadline."""
-    selected = select_builder_profile(Profile(PROFILE), "dflash2-27b")
-    client = HermesGateway(selected, Activity(), "http://127.0.0.1:12345/p/playground", "fake-key")
-    pending = client.pending["request"] = Pending(run_id="run_1")
-    monkeypatch.setattr("playground.pascal.gateway.time.monotonic", lambda: 1.0)
-    reads = 0
-
-    def timed_out(*args, **kwargs):
-        nonlocal reads
-        reads += 1
-        raise TimeoutError("first status read timed out" if reads == 1 else "retry timed out")
-
-    client._exchange = timed_out
-    events = []
-    times = iter((1.0, 1.3))
-    read_errors = []
-
-    def guard_check():
-        try:
-            client._read_status("run_1", pending, 1.2)
-        except TimeoutError as exc:
-            read_errors.append(exc)
-            raise TimeoutError("guard capabilities timed out")
-
-    attempt = SimpleNamespace(
-        services=SimpleNamespace(clock=SimpleNamespace(monotonic=lambda: next(times))),
-        guard=SimpleNamespace(check=guard_check),
-        active_request="request",
-        active_gateway=client,
-        emit=lambda kind, data: events.append((kind, data)),
-    )
-    with pytest.raises(Stop) as stopped:
-        Attempt.wait(attempt, lambda: pytest.fail("expired request was polled"), 1.2, "request_timeout")
-    assert stopped.value.reason == "request_timeout"
-    assert len(read_errors) == 1
-    assert events == [
-        (
-            "error",
-            {
-                "type": "TimeoutError",
-                "message": "first status read timed out",
-                "hermes_run_id": "run_1",
-            },
-        )
-    ]
 
 
 def test_pilot_arm__terminal_failed_run__error_text_and_gateway_evidence_are_recorded(lab, inputs, capsys):

@@ -77,10 +77,6 @@ status, an expired request deadline or a requested cancellation still fails the
 run as before. Submission and stop calls are never retried, and no timeout
 value changed.
 
-If the request deadline expires after a status-read timeout, the attempt keeps
-the first observed timeout as error evidence while retaining the
-`request_timeout` outcome.
-
 Failure text stays `Hermes run failed`, and the outcome classification does not
 change. The attempt's `error` event now also carries, as extra evidence only:
 

@@ -426,11 +426,12 @@ class PrivateGateway:
                     self.root / "hermes/logs/gateway.log",
                     self.root / "hermes/profiles/playground/logs/gateway.log",
                 )
-                text = "\n".join(
-                    path.read_bytes().decode(errors="replace") for path in paths if path.is_file()
-                )
-                if not text:
+                logs = [path.read_bytes() for path in paths if path.is_file()]
+                if not logs:
                     raise FileNotFoundError("Hermes gateway logs are missing")
+                text = "\n".join(
+                    log.decode(errors="replace") for log in logs
+                )
                 encoded = self._redact(text).encode()
                 start = max(0, len(encoded) - EVIDENCE_LOG_BYTES)
                 while start < len(encoded) and encoded[start] & 0xC0 == 0x80:

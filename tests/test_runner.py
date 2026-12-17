@@ -1043,3 +1043,41 @@ def test_pressure__warning_is_pilot_only_and_critical_is_rejected(pressure, admi
     else:
         with pytest.raises(Stop, match="memory_pressure"):
             call()
+
+
+@pytest.mark.parametrize(
+    "admission,allow_swap_growth,passes",
+    [(False, True, True), (False, False, False), (True, True, False)],
+)
+def test_swap_growth__pilot_builder_load_exemption_ends_at_first_reply(admission, allow_swap_growth, passes):
+    """Catches: load-time swap growth stops the pilot, or the exemption leaks past load/admission."""
+    from playground.gates import Guard, Stop
+    from types import SimpleNamespace
+
+    reading = {
+        "at": 10.0,
+        "free_gib": 20.0,
+        "swap_gib": 4.2,
+        "own_gib": 1.0,
+        "tool_gib": 0.0,
+        "awake_seconds": 20000.0,
+        "mains": True,
+        "cause": "self",
+        "pressure": "normal",
+    }
+    spec = SimpleNamespace(limits=Limits())
+    call = lambda: Guard.validate_reading(  # noqa: E731
+        spec,
+        reading,
+        10.0,
+        admission=admission,
+        allow_warning=False,
+        allow_swap_growth=allow_swap_growth,
+        swaps=[(9.0, 3.1, "self")],
+        emit=lambda *_: None,
+    )
+    if passes:
+        call()
+    else:
+        with pytest.raises(Stop, match="swap_growth"):
+            call()

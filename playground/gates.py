@@ -64,6 +64,7 @@ class Guard:
         self.emit, self.lease = emit, lease
         self.started = clock.monotonic()
         self.allow_warning_pressure = False
+        self.allow_swap_growth = False
         self.swaps = []
         self.last_sample = None
 
@@ -132,6 +133,7 @@ class Guard:
         *,
         admission=False,
         allow_warning=False,
+        allow_swap_growth=False,
         swaps,
         emit,
     ):
@@ -171,7 +173,7 @@ class Guard:
             if abs(at - sample_at) <= SWAP_WINDOW_SECONDS
             and (data["swap_gib"] - value if at >= sample_at else value - data["swap_gib"]) >= 0.5
         ]
-        if swap_causes:
+        if swap_causes and not (allow_swap_growth and not admission):
             swap_outcome = (
                 "setup_failure"
                 if admission
@@ -238,6 +240,7 @@ class Guard:
                 mono,
                 admission=admission,
                 allow_warning=self.allow_warning_pressure,
+                allow_swap_growth=self.allow_swap_growth,
                 swaps=self.swaps,
                 emit=self.emit,
             )

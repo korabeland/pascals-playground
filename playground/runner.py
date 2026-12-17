@@ -194,6 +194,7 @@ class Attempt:
                     data["problem"] = reply.problem
                 if getattr(reply, "transport_complete", False):
                     data["transport_complete"] = True
+                self.guard.allow_swap_growth = False
                 self.emit("reply", data)
             return reply
 
@@ -264,6 +265,7 @@ class Attempt:
         try:
             transport_policy = policy(services, spec)
             self.guard.allow_warning_pressure = transport_policy["mode"] == "pilot-night-live"
+            self.guard.allow_swap_growth = transport_policy["mode"] == "pilot-night-live"
             if hasattr(services.checker, "bind_emit"):
                 services.checker.bind_emit(self.emit)
             if hasattr(services.checker, "bind_guard"):
@@ -615,6 +617,7 @@ def _reviewer_supervisor_refusal(
     emit_invalid_memory,
     *,
     allow_warning=False,
+    allow_swap_growth=False,
 ):
     """Keep safety checks live while the owned worker waits in blocking HTTP."""
     mono = services.clock.monotonic()
@@ -678,6 +681,7 @@ def _reviewer_supervisor_refusal(
                 mono,
                 admission=admission,
                 allow_warning=allow_warning,
+                allow_swap_growth=allow_swap_growth,
                 swaps=swap_history,
                 emit=emit_memory,
             )
@@ -743,6 +747,7 @@ def run_attempt(spec: Spec, actions, services: Services, records: Records):
         memory_sampled_at = time.monotonic()
         swap_history = []
         parent_admission = True
+        pilot_builder_loading = pilot_live
         try:
             if staged:
                 # Construct before fork, start the monitor only after fork.
@@ -791,12 +796,18 @@ def run_attempt(spec: Spec, actions, services: Services, records: Records):
                 """Record a just-created Hermes run so its stop is owned."""
                 until = time.monotonic() + 0.25
                 while time.monotonic() < until and parent.poll(0.025):
-                    kind, data = parent.recv()
+                    try:
+                        kind, data = parent.recv()
+                    except EOFError:
+                        break
                     if kind != "event":
                         continue
                     records.event(spec.attempt_id, *data)
                     register(data)
-                    parent.send("durable")
+                    try:
+                        parent.send("durable")
+                    except (BrokenPipeError, OSError):
+                        break
                     if data[0] == "gateway_run":
                         break
 
@@ -812,6 +823,7 @@ def run_attempt(spec: Spec, actions, services: Services, records: Records):
                         lambda kind, reading: records.event(spec.attempt_id, kind, reading),
                         lambda: records.event(spec.attempt_id, "error", {"type": "InvalidReading"}),
                         allow_warning=pilot_live,
+                        allow_swap_growth=pilot_builder_loading,
                     )
                     outcome, reason, signal_at, signal_known, memory_sampled_at = refusal
                     if reason is not None:
@@ -846,6 +858,8 @@ def run_attempt(spec: Spec, actions, services: Services, records: Records):
                         parent.send("continue")
                     elif kind == "event":
                         event_kind, event_data = data[:2]
+                        if pilot_live and event_kind == "reply":
+                            pilot_builder_loading = False
                         if parent_guard and event_kind == "memory" and not Guard.valid_reading(event_data):
                             records.event(spec.attempt_id, "error", {"type": "InvalidReading"})
                             parent.send("durable")
@@ -872,6 +886,7 @@ def run_attempt(spec: Spec, actions, services: Services, records: Records):
                                     time.monotonic(),
                                     admission=parent_admission,
                                     allow_warning=pilot_live,
+                                    allow_swap_growth=pilot_builder_loading,
                                     swaps=swap_history,
                                     emit=lambda *_: None,
                                 )

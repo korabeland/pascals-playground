@@ -4,3 +4,15 @@ __pycache__/
 .ruff_cache/
 .venv/
 *.egg-info/
+
+# Secrets and local settings
+.env
+.env.*
+*.env
+!.env.example
+*.key
+.claude/settings.local.json
+
+# Private local records and evaluation output
+/records/
+playground-evals.csv

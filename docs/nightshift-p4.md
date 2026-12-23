@@ -110,7 +110,7 @@ synthetic state; the residency client is fake. It remains skipped by default.
 Run it with:
 
 ```sh
-PLAYGROUND_NIGHTSHIFT_CHECKOUT=/Users/korabeland/ai-workstation/nightshift ./scripts/test
+PLAYGROUND_NIGHTSHIFT_CHECKOUT=/path/to/nightshift ./scripts/test
 ```
 
 The normal suite explicitly skips that external-checkout proof. The compatibility

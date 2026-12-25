@@ -16,7 +16,7 @@ jobs:
         with:
           python-version: '3.13'
       - name: Install test tools
-        run: python -m pip install pytest==9.0.2 ruff==0.15.7
+        run: python -m pip install pytest==9.0.3 ruff==0.15.7
       - name: Lint
         run: python -m ruff check playground tests
       - name: Format

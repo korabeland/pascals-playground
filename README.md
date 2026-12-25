@@ -26,7 +26,7 @@ The contracts are `docs/brainstorms/2026-10-23-pascals-playground-requirements.m
 
 ## Verification
 
-On macOS, run `./scripts/test` from this folder. It runs the complete offline suite, including real kernel sandbox probes. It needs Python 3.11 or later and pytest 9.0.2. The script uses `PLAYGROUND_PYTHON` when set, then a project `.venv`, then the existing Miniforge interpreter on this Mac, then `python3`. It never installs dependencies. Development dependencies are declared in `pyproject.toml`.
+On macOS, run `./scripts/test` from this folder. It runs the complete offline suite, including real kernel sandbox probes. It needs Python 3.11 or later and pytest 9.0.3. The script uses `PLAYGROUND_PYTHON` when set, then a project `.venv`, then the existing Miniforge interpreter on this Mac, then `python3`. It never installs dependencies. Development dependencies are declared in `pyproject.toml`.
 
 Run `ruff check playground tests` and `ruff format --check playground tests` for lint and formatting. Test details are in [docs/testing-conventions.md](docs/testing-conventions.md).
 

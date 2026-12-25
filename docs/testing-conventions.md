@@ -85,7 +85,7 @@ Each rung also gets one broken page per named condition in its acceptance contra
 - The suite needs no outside network access and no installed models. The Pascal contract tests start only their own loopback mock peer. If a real browser is needed for checker tests, the suite proves it works on a known-good page first and reports a broken browser as a setup failure, not a test pass.
 - Long suites run in the background when the execution environment supports it. The full test command is `./scripts/test`.
 - The full safety suite requires macOS with `/usr/bin/sandbox-exec`. The command fails on other hosts instead of claiming kernel confinement passed. CI uses macOS and runs the same command. Dependencies may be installed during CI setup; the test run itself needs no external access.
-- Run `ruff check playground tests` and `ruff format --check playground tests` before handoff. `pytest==9.0.2` and `ruff==0.15.7` are development dependencies; the runner has no third-party dependencies.
+- Run `ruff check playground tests` and `ruff format --check playground tests` before handoff. `pytest==9.0.3` and `ruff==0.15.7` are development dependencies; the runner has no third-party dependencies.
 
 ## P3 local browser host
 
